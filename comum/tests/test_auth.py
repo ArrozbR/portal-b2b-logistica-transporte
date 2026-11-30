@@ -1,9 +1,14 @@
 """Token do grupo de Autenticação (RS256 + JWKS) e do kit (HS256), D25."""
 
+import base64
+import hashlib
+import hmac
+import json
 import time
 
 import jwt
 import pytest
+from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 
 from comum import auth
@@ -139,8 +144,49 @@ def test_formato_do_kit_com_hs256(monkeypatch):
     token = jwt.encode({"sub": "usr-1", "empresaId": "emp-1", "perfil": "fornecedor",
                         "exp": int(time.time()) + 60}, SEGREDO, algorithm="HS256")
     assert auth.decodificar(token) == auth.Usuario(id="usr-1", empresa_id="emp-1", perfil="fornecedor")
-    # com HS256 configurado, um token RS256 é recusado
-    assert codigo(token_da_autenticacao()) == (401, "TOKEN_INVALIDO")
+
+
+def test_token_da_autenticacao_vale_mesmo_com_hs256_configurado(monkeypatch):
+    # Na AWS a Infra injeta JWT_ALGORITHM=HS256 por padrão; o token RS256 do Identity-Service
+    # continua valendo, conferido pelo JWKS, com emissor e audiência (L18).
+    monkeypatch.setenv("JWT_ALGORITHM", "HS256")
+    assert auth.decodificar(token_da_autenticacao(active_scope="CARRIER")) == auth.Usuario(
+        id="usr-7", empresa_id="emp-34", perfil="transportadora")
+    assert codigo(token_da_autenticacao(aud="outro-sistema")) == (401, "TOKEN_INVALIDO")
+    assert codigo(token_da_autenticacao(chave=OUTRA_CHAVE)) == (401, "TOKEN_INVALIDO")
+
+
+def test_hs256_so_vale_com_hs256_configurado():
+    token_do_kit = jwt.encode({"sub": "usr-1", "empresaId": "emp-1", "perfil": "admin",
+                               "exp": int(time.time()) + 60}, SEGREDO, algorithm="HS256")
+    assert codigo(token_do_kit) == (401, "TOKEN_INVALIDO")  # configurado RS256 (padrão)
+
+
+@pytest.mark.parametrize("configurado", ["RS256", "HS256"])
+def test_chave_publica_nao_serve_de_segredo(monkeypatch, configurado):
+    # Ataque de confusão de algoritmo: assinar em HS256 usando a chave PÚBLICA (que é pública)
+    # como segredo. O HS256 só é conferido com JWT_SECRET_KEY, nunca com a chave do JWKS.
+    # O PyJWT se recusa a assinar com uma chave PEM em HS256, então o token é montado à mão.
+    monkeypatch.setenv("JWT_ALGORITHM", configurado)
+    publica = CHAVE.public_key().public_bytes(serialization.Encoding.PEM,
+                                              serialization.PublicFormat.SubjectPublicKeyInfo)
+
+    def b64(dados: bytes) -> str:
+        return base64.urlsafe_b64encode(dados).rstrip(b"=").decode()
+
+    cabecalho = b64(json.dumps({"alg": "HS256", "typ": "JWT", "kid": KID}).encode())
+    corpo = b64(json.dumps({"sub": "x", "empresaId": "e", "perfil": "admin", "tenant_id": "e",
+                            "active_scope": "BUYER", "platform_role": "PLATFORM_ADMIN",
+                            "iss": "identity-service", "aud": "b2b-platform", "exp": 9999999999}).encode())
+    assinatura = b64(hmac.new(publica, f"{cabecalho}.{corpo}".encode(), hashlib.sha256).digest())
+    assert codigo(f"{cabecalho}.{corpo}.{assinatura}") == (401, "TOKEN_INVALIDO")
+
+
+def test_algoritmo_none_e_recusado(monkeypatch):
+    monkeypatch.setenv("JWT_ALGORITHM", "HS256")
+    sem_assinatura = jwt.encode({"sub": "x", "empresaId": "e", "perfil": "admin", "exp": int(time.time()) + 60},
+                                None, algorithm="none")
+    assert codigo(sem_assinatura) == (401, "TOKEN_INVALIDO")
 
 
 def test_algoritmo_desconhecido_na_configuracao(monkeypatch):

@@ -1,8 +1,12 @@
 """Validação do JWT e controle de acesso por perfil (D25).
 
-O algoritmo vem da configuração, nunca do próprio token:
+Cada algoritmo usa só a sua chave, nunca a do outro:
 
-- RS256 (padrão): o token do grupo de Autenticação. É assinado com uma chave
+- RS256: o token do grupo de Autenticação. **Aceito sempre**, qualquer que seja
+  `JWT_ALGORITHM` (L18): na AWS a Infra injeta `JWT_ALGORITHM=HS256` por padrão, e
+  sem isto o token do Identity-Service era recusado (401). A conferência é pela
+  chave pública do JWKS, que ninguém consegue falsificar sem a chave privada da
+  Autenticação. É assinado com uma chave
   RSA privada, que só a Autenticação tem; a chave pública de cada `kid` vem do
   JWKS (`AUTH_JWKS_URL`, normalmente `/.well-known/jwks.json` pelo gateway),
   guardada em cache por 1 hora. Claims: `sub`, `iss` (`identity-service`),
@@ -12,9 +16,14 @@ O algoritmo vem da configuração, nunca do próprio token:
   (código do Identity-Service, `TokenIssuer.cs`). `iss` e `aud` são conferidos
   (`JWT_ISSUER`, `JWT_AUDIENCE`): o PyJWT recusa um token com `aud` se a
   audiência esperada não for informada.
-- HS256 (`JWT_ALGORITHM=HS256`): o formato do kit, com a chave compartilhada
-  `JWT_SECRET_KEY` e os claims `sub`, `empresaId` (ou `empresa_id`), `perfil`
-  e `exp`. Fica para rodar com o kit enquanto ele não for atualizado.
+- HS256: o formato do kit, com a chave compartilhada `JWT_SECRET_KEY` e os
+  claims `sub`, `empresaId` (ou `empresa_id`), `perfil` e `exp`. Aceito **só**
+  com `JWT_ALGORITHM=HS256` configurado. Fica para rodar com o kit.
+- Qualquer outro algoritmo do cabeçalho (inclusive `none`): 401.
+
+O cabeçalho do token só escolhe entre os dois caminhos acima. A chave e a lista de
+algoritmos aceitos na conferência são as do caminho escolhido: um token HS256
+nunca é conferido com a chave pública do JWKS, e um RS256 nunca com o segredo.
 
 Os dois formatos viram os perfis do módulo:
 
@@ -112,8 +121,20 @@ def _chave(token: str, alg: str):
         raise _invalido("A chave que assinou o token não é conhecida.")
 
 
-def _usuario(claims: dict) -> Usuario:
-    if algoritmo() == "RS256":  # formato do grupo de Autenticação
+def _algoritmo_do_token(token: str) -> str:
+    """RS256 (Identity-Service) vale sempre; HS256 (kit) só com JWT_ALGORITHM=HS256; o resto, 401."""
+    configurado = algoritmo()
+    try:
+        alg = jwt.get_unverified_header(token).get("alg")
+    except jwt.InvalidTokenError:
+        raise _invalido()
+    if alg == "RS256" or (alg == "HS256" and configurado == "HS256"):
+        return alg
+    raise _invalido("O token foi assinado com um algoritmo que este serviço não aceita.")
+
+
+def _usuario(claims: dict, alg: str) -> Usuario:
+    if alg == "RS256":  # formato do grupo de Autenticação
         empresa = claims.get("tenant_id") or None
         escopo = claims.get("active_scope")
         permissoes = claims.get("permissions")
@@ -141,7 +162,7 @@ def _usuario(claims: dict) -> Usuario:
 
 
 def decodificar(token: str) -> Usuario:
-    alg = algoritmo()
+    alg = _algoritmo_do_token(token)
     chave = _chave(token, alg)
     try:
         if alg == "RS256":
@@ -157,7 +178,7 @@ def decodificar(token: str) -> Usuario:
         raise _invalido("O token não foi emitido pelo serviço de Autenticação para o portal (iss ou aud).")
     except jwt.InvalidTokenError:
         raise _invalido()
-    return _usuario(claims)
+    return _usuario(claims, alg)
 
 
 def usuario_atual(credenciais: HTTPAuthorizationCredentials | None = Security(_bearer)) -> Usuario:
