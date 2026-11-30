@@ -5,7 +5,7 @@
 | Campo | Valor |
 |---|---|
 | Identificador | ESP-LOG-001 |
-| Versão | 1.9 |
+| Versão | 1.10 |
 | Status | Em revisão (aguarda o gate G1 do grupo de Teste e Qualidade) |
 | Serviço / Bounded context | `logistica-service`: solicitação de frete, escolha do frete, entrega e rastreio. Grupo 5 (Logística e Transporte) do Portal B2B Distribuído |
 | Autores (PO / Dev / QA) | Grupo 5 — Logística e Transporte (PO e Dev). Revisão de QA: grupo de Teste e Qualidade |
@@ -306,7 +306,7 @@ ENTREGUE, CANCELADA e RECUSADA são finais. Rastreio de entrega encerrada é ign
 
 Toda rota, exceto as públicas, exige `Authorization: Bearer <token>`. Rotas públicas: `/health`, `/health/ready`, `/metrics`, `/docs` e `/openapi.json`.
 
-O token é o JWT RS256 do grupo de Autenticação (D25). O algoritmo vem da configuração `JWT_ALGORITHM`, nunca do cabeçalho do token. A chave pública vem do JWKS (`AUTH_JWKS_URL`), pelo `kid` do cabeçalho. Claims usados (os do Identity-Service, `TokenIssuer.cs`): `sub` (usuário), `iss`, `aud`, `exp`, `platform_role` (`NONE`, `SUPPORT_AGENT` ou `PLATFORM_ADMIN`), `view_mode` (`NONE`, `SINGLE` ou `MACRO_GROUP`), `tenant_id` (empresa), `active_scope` e `permissions`. `sub`, `exp`, `iss` e `aud` são obrigatórios; `iss` deve ser `JWT_ISSUER` (padrão `"identity-service"`) e `aud` deve ser `JWT_AUDIENCE` (padrão `"b2b-platform"`).
+O token é o JWT RS256 do grupo de Autenticação (D25). O token RS256 é aceito qualquer que seja `JWT_ALGORITHM`: na AWS, a Infraestrutura injeta `HS256` por padrão (L18). O cabeçalho do token só escolhe o caminho; a chave e o algoritmo da conferência são os do caminho: RS256 só com a chave pública do JWKS, HS256 só com `JWT_SECRET_KEY` (nunca um com a chave do outro). Qualquer outro `alg` (inclusive `none`) → 401 `TOKEN_INVALIDO`. A chave pública vem do JWKS (`AUTH_JWKS_URL`), pelo `kid` do cabeçalho. Claims usados (os do Identity-Service, `TokenIssuer.cs`): `sub` (usuário), `iss`, `aud`, `exp`, `platform_role` (`NONE`, `SUPPORT_AGENT` ou `PLATFORM_ADMIN`), `view_mode` (`NONE`, `SINGLE` ou `MACRO_GROUP`), `tenant_id` (empresa), `active_scope` e `permissions`. `sub`, `exp`, `iss` e `aud` são obrigatórios; `iss` deve ser `JWT_ISSUER` (padrão `"identity-service"`) e `aud` deve ser `JWT_AUDIENCE` (padrão `"b2b-platform"`).
 
 | Token | Perfil no módulo |
 |---|---|
@@ -327,7 +327,7 @@ Verificação, nesta ordem (para no primeiro erro):
 5. Tradução do perfil, na ordem da tabela acima (o administrador da plataforma vem antes da falta de contexto).
 6. Perfil fora dos permitidos da rota → 403 `PERFIL_NAO_PERMITIDO`.
 
-Onde `JWT_ALGORITHM=HS256` (formato do kit da Infraestrutura), o token é conferido com `JWT_SECRET_KEY`, e os claims são `sub`, `empresaId` (ou `empresa_id`), `perfil` (um dos 4 perfis) e `exp`. O padrão é `RS256`.
+Com `JWT_ALGORITHM=HS256` (formato do kit da Infraestrutura), também é aceito o token HS256, conferido com `JWT_SECRET_KEY`, e os claims são `sub`, `empresaId` (ou `empresa_id`), `perfil` (um dos 4 perfis) e `exp`. O padrão é `RS256`.
 
 O cabeçalho `X-Correlation-Id`, se presente, é o identificador da requisição; se ausente, o serviço gera um. Ele volta no cabeçalho da resposta, nos logs e nos eventos gravados pela requisição.
 
@@ -1126,6 +1126,10 @@ Cenário: Casos do token (verificados também por teste unitário)
   Quando o JWKS está inacessível e o kid do token não está em cache
   Então a resposta é 503 com codigo "AUTENTICACAO_INDISPONIVEL"
   Quando o token foi assinado com HS256 e JWT_ALGORITHM é RS256
+  Então a resposta é 401 com codigo "TOKEN_INVALIDO"
+  Quando JWT_ALGORITHM é HS256 e o token é o RS256 válido do Identity-Service
+  Então o token é aceito, com iss e aud conferidos como no RS256 configurado
+  Quando o token tem alg "none", ou é HS256 assinado com a chave pública do JWKS no lugar do segredo
   Então a resposta é 401 com codigo "TOKEN_INVALIDO"
   Quando o token tem aud "outro-sistema", ou não tem aud, ou tem iss "servico-falso"
   Então a resposta é 401 com codigo "TOKEN_INVALIDO"
@@ -2116,6 +2120,7 @@ Q-03, Q-04, Q-05 e Q-11 têm decisão tomada e implementada; o que falta é a co
 
 | Versão | Data | Autor | Mudança |
 |---|---|---|---|
+| 1.10 | 2026-11-30 | Grupo 5 | Token (§6): o RS256 do Identity-Service é aceito qualquer que seja `JWT_ALGORITHM`. Na AWS, a Infraestrutura injeta `HS256` por padrão, e o token real era recusado com 401 (L18). O HS256 continua aceito só com `JWT_ALGORITHM=HS256`; cada algoritmo é conferido só com a sua chave. CA-20 ganha três casos. |
 | 1.9 | 2026-11-30 | Grupo 5 | Dois defeitos achados pelo QA. (1) Cancelamento ao mesmo tempo que a abertura do frete deixava o pedido cancelado com a solicitação ABERTA: agora cada evento trava o pedido antes de ler ou gravar (RN-38, nova; RN-06; CA-92). (2) `pesoKg` 0.001 era arredondado para 0,00 pelo banco e recusado: `peso_kg` passa a ter 3 casas decimais, como o contrato do grupo de Pedidos (migração 009), e um peso com mais de 3 casas vai para a DLT na primeira tentativa (RN-01, CA-93). |
 | 1.8 | 2026-11-27 | Grupo 5 | Descrição da ocorrência (API-15) de 1 a 500 caracteres, e não mais de 5 a 500, como no mockup publicado do grupo de UX (UX-RAS-08). Os espaços das pontas continuam saindo antes de contar: só espaços → 422 (RN-33, CA-79). |
 | 1.7 | 2026-11-23 | Grupo 5 | Telefone e CNH do motorista conforme o perfil (RN-37, CA-91; CA-44 e CA-55 ajustados). `dataEntregaDesejada` no `solicitacao_frete_criada` (§7.4), para a transportadora ver o prazo do comprador. Rota da entrega pelas estradas (ESP-TRP-001 1.4). |

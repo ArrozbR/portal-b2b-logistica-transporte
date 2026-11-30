@@ -255,7 +255,7 @@ Implementado: `comum.ferramentas.publicar_pedido_falso` (etapa 1), `comum.ferram
 3. `TENANT_ADMIN` **não** vira o nosso `admin`: ele administra uma empresa, e o nosso admin vê as entregas de todas e mexe no relógio do módulo. O admin da plataforma é quem tem `platform_role` `PLATFORM_ADMIN` no token (o administrador global do Identity-Service, como o `platform-admin@agrobrasil.com.br` do seed deles), ou, como alternativa nossa, a permissão `logistica:admin`. `TENANT_ADMIN` sem isso recebe 403 com a orientação de trocar o contexto.
 7. (10/11/2026, conforme o código do Identity-Service) O token traz `iss` `identity-service` e `aud` `b2b-platform`, conferidos (`JWT_ISSUER`, `JWT_AUDIENCE`). Token sem empresa ou sem escopo ativo (`view_mode` `NONE`, logo depois do login, ou `MACRO_GROUP`) recebe 403 `CONTEXTO_NAO_SELECIONADO`, não 401, para a tela pedir a troca de contexto em vez de deslogar.
 4. A transportadora continua ligada à empresa pelo `empresa_id`, que passa a ser o `tenant_id` da empresa com escopo `CARRIER`.
-5. `JWT_ALGORITHM=HS256` volta ao formato do kit (`empresaId`, `perfil`, `JWT_SECRET_KEY`), para rodar com o kit enquanto ele não for atualizado.
+5. `JWT_ALGORITHM=HS256` aceita também o formato do kit (`empresaId`, `perfil`, `JWT_SECRET_KEY`), para rodar com o kit. O token RS256 da Autenticação vale sempre, qualquer que seja `JWT_ALGORITHM` (30/11/2026: a AWS injeta `HS256` por padrão, L18).
 6. No desenvolvimento, o `usuarios-falso` emite tokens RS256 no formato da Autenticação e publica o próprio JWKS (também em `/.well-known/jwks.json` pelo portal).
 
 Implementado: `comum/comum/auth.py`, `comum/comum/ferramentas/usuarios_falso.py` e `gerar_token.py`, com 16 testes em `comum/tests/test_auth.py`.
