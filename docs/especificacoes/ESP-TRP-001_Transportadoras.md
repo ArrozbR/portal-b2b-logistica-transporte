@@ -5,7 +5,7 @@
 | Campo | Valor |
 |---|---|
 | Identificador | ESP-TRP-001 |
-| Versão | 1.4 |
+| Versão | 1.5 |
 | Status | Em revisão (aguarda o gate G1 do grupo de Teste e Qualidade) |
 | Serviço / Bounded context | `transportadoras-service`: transportadoras homologadas, frota, cotação, escala e viagem simulada. Grupo 5 (Logística e Transporte) do Portal B2B Distribuído |
 | Autores (PO / Dev / QA) | Grupo 5 — Logística e Transporte (PO e Dev). Revisão de QA: grupo de Teste e Qualidade |
@@ -174,7 +174,7 @@ Internos (não aparecem na API): `empresa_id`, `prob_atraso` (0 a 1), `fator_tip
 
 #### SolicitacaoRecebida
 
-Cópia de `solicitacao_frete_criada`: `id` (= `solicitacaoFreteId`), `pedido_id`, `produto_nome`, `tipo_carga`, `peso_kg`, `origem_cidade`, `origem_uf`, `origem_lat`, `origem_lon`, `destino_*`, `distancia_km`, `data_coleta_prevista`, `prazo_decisao_em`, `data_entrega_desejada` (data ou `null`; `dataEntregaDesejada` do evento). Mais: `status` (`"ABERTA"` ou `"ENCERRADA"`), `cancelada` (booleano), `transportadora_vencedora_id` (string ou `null`).
+Cópia de `solicitacao_frete_criada`: `id` (= `solicitacaoFreteId`), `pedido_id`, `produto_nome`, `tipo_carga`, `peso_kg` (até 3 casas decimais, como o `pesoKg` do evento), `origem_cidade`, `origem_uf`, `origem_lat`, `origem_lon`, `destino_*`, `distancia_km`, `data_coleta_prevista`, `prazo_decisao_em`, `data_entrega_desejada` (data ou `null`; `dataEntregaDesejada` do evento). Mais: `status` (`"ABERTA"` ou `"ENCERRADA"`), `cancelada` (booleano), `transportadora_vencedora_id` (string ou `null`).
 
 #### CotacaoEmitida
 
@@ -1245,6 +1245,7 @@ O CA-28 vem depois do CA-27 no RF-09 porque depende da escala. Os atributos inte
 
 | Versão | Data | Autor | Mudança |
 |---|---|---|---|
+| 1.5 | 2026-11-30 | Grupo 5 | `peso_kg` da solicitação recebida com 3 casas decimais (migração 006), como o `pesoKg` que o grupo de Pedidos manda: 0,001 kg era arredondado para 0,00 (achado do QA). Cargas pequenas cotam pelo mesmo cálculo (RN-04), que tem preço mínimo. |
 | 1.4 | 2026-11-23 | Grupo 5 | Rota pelas estradas, a pedido do professor (D9; RN-25, CA-27 e CA-28 com os pontos e a parada novos). Passo da viagem medido na hora do módulo (D10; RN-26, CA-46): com 30 s reais fixos, o relógio em 3600× fazia o caminhão saltar 30 h de estrada. Ajuste do relógio adianta o próximo passo (RN-21). Do mockup do grupo de UX: `validaAte` só com a data e `data_entrega_desejada` na API-07 (RN-08, CA-45; migração 005). |
 | 1.3 | 2026-11-23 | Grupo 5 | Correções da caça aos bugs (explicação 13): `valor` da cotação digitada com no máximo 2 casas e no mínimo 0.01 (antes, 0.004 recebia 201 e a cotação morria na DLT da logística); `correlationId` de até 128 caracteres (migração 004); envelope validado como na RN-30 da ESP-LOG-001 1.5. |
 | 1.2 | 2026-11-23 | Grupo 5 | Transportadora real criada a partir do `empresa_cadastrada` da Autenticação (D28; RF-14, RN-24, CA-43, CA-44, Q-13, §7.3). |

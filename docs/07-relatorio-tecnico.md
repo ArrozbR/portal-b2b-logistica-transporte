@@ -475,6 +475,13 @@ As especificações [ESP-LOG-001](especificacoes/ESP-LOG-001_Logistica.md) (20 r
 - **Alternativas:** manter o login de demonstração (as telas só funcionariam com o falso); cadastrar transportadoras por uma tela nossa (duplicaria o cadastro da Autenticação).
 - **Consequências:** o mesmo código serve à demonstração e ao ambiente da turma. A transportadora real começa aceitando os 4 tipos de carga, porque o evento não informa quais ela leva ([explicação 12](explicacoes/12-sem-os-falsos.md)).
 
+### ADR-030: Um pedido de cada vez entre tópicos diferentes
+
+- **Contexto:** o QA (30/11/2026) reproduziu um pedido cancelado com a solicitação de frete ABERTA. O `pedido_criado` e o `pedido_atualizado` CANCELADO vêm de tópicos diferentes, sem ordem entre si, e as duas cópias os tratavam ao mesmo tempo. Cada transação conferia a situação antes de a outra gravar (a abertura não via o cancelamento; o cancelamento não via a solicitação). Reproduzido aqui: 1 a 4 pedidos errados em 40.
+- **Decisão:** antes de ler ou gravar qualquer linha do pedido, cada tratador trava o pedido com uma trava consultiva do Postgres presa à transação (`pg_advisory_xact_lock` sobre `"pedido:<pedidoId>"`): abertura, fechamento do leilão, cancelamento e rastreio (a viagem recusada abre nova rodada). A rotina de prazos, que já travou a solicitação ao escolhê-la, só tenta a trava e, se o pedido estiver ocupado, deixa para o segundo seguinte (ESP-LOG-001, RN-38).
+- **Alternativas:** isolamento `SERIALIZABLE` (resolveria, mas com erros de serialização a tratar em todo o serviço); `FOR UPDATE` numa linha do pedido (não há linha antes de o pedido chegar, que é justamente o caso da corrida); um só tópico para os eventos do pedido (depende do grupo de Pedidos e do kit).
+- **Consequências:** os eventos do mesmo pedido passam a ser tratados um por vez; pedidos diferentes continuam em paralelo. A ordem de travar é sempre a mesma (pedido antes de linhas), para não haver espera cruzada. Teste novo: 40 pares de abertura e cancelamento publicados juntos, 6 rodadas sem erro ([explicação 19](explicacoes/19-defeitos-do-qa-cancelamento-e-peso.md)).
+
 ## 13. Limitações conhecidas
 
 | Limitação | Efeito | Possível evolução |
@@ -521,7 +528,7 @@ As especificações [ESP-LOG-001](especificacoes/ESP-LOG-001_Logistica.md) (20 r
 | Fornecimento e Produtos | Atendido em 10/11/2026: listas confirmadas, origem do fornecimento em cidade e UF e `pesoUnitarioKg` no produto. Falta só avisar que já usamos RS256 |
 | Autenticação | Tipos de carga da transportadora no `empresa_cadastrada` (ADR-029); confirmar que o refresh mantém o contexto escolhido. O administrador do módulo já está resolvido pelo `platform_role` `PLATFORM_ADMIN` (ADR-026) |
 | Turma | Padrão único do erro: `codigo` (nós e Produtos) ou `code` (proposta da Autenticação) |
-| Teste e Qualidade | Revisar a ESP-LOG-001 e a ESP-TRP-001 (gate G1) |
+| Teste e Qualidade | Rodada de QA de 30/11/2026: aprovação parcial, com dois defeitos (cancelamento simultâneo à abertura e peso de 0,001 kg), corrigidos no mesmo dia (ADR-030, ESP-LOG-001 1.9, ESP-TRP-001 1.5). Falta o QA repetir os dois cenários e rodar os testes de integração; e a revisão das ESPs (gate G1) |
 | UX/UI | Pediram (27/11/2026) um guia para a tela de rastreamento deles, cobrada pelo professor: entregue em `docs/contratos/ux-rastreamento/` (mapa real com a rota pelas estradas, patch testado e o mapa para a nossa API). Falta o grupo aplicar |
 | Professor | P1 (posição simulada), P2 (escolha pelo comprador), P3 (tópicos novos), data da apresentação |
 
@@ -551,3 +558,4 @@ As especificações [ESP-LOG-001](especificacoes/ESP-LOG-001_Logistica.md) (20 r
 | 2.0 | 23/11/2026 | Rota pelas estradas, a pedido do professor (D9, ADR-015); passo da viagem pela hora do módulo, corrigindo o relógio acelerado (D10); telefone e CNH do motorista conforme o perfil, validade da cotação só com a data e entrega desejada na tela da transportadora ([explicação 16](explicacoes/16-rota-pelas-estradas-e-relogio-acelerado.md)); ESP-LOG-001 1.7, ESP-TRP-001 1.4; 183 testes unitários e 17 de integração |
 | 2.1 | 24/11/2026 | Logo do mockup do UX, ícones da linha do tempo alinhados, caminhão andando a cada segundo entre as leituras e espera de 5 s no botão "Atualizar localização" ([explicação 17](explicacoes/17-logo-linha-do-tempo-e-caminhao-continuo.md)) |
 | 2.2 | 27/11/2026 | Deploy na AWS pelo GitHub Actions (seção 10): dois workflows, um por serviço, e as imagens conferidas com as variáveis da AWS; o que falta para o fluxo funcionar lá. Tela de rastreamento alinhada ao mockup do UX (UX-RAS-06 e UX-RAS-08): aviso de dados fictícios, protocolo da ocorrência e descrição de 1 a 500 caracteres (ESP-LOG-001 1.8) ([explicação 18](explicacoes/18-deploy-na-aws-e-rastreamento-do-ux.md)); 184 testes unitários |
+| 2.3 | 30/11/2026 | Dois defeitos da rodada de QA corrigidos: cancelamento simultâneo à abertura do frete (ADR-030, RN-38) e peso de 0,001 kg (3 casas decimais, migrações 009 e 006) ([explicação 19](explicacoes/19-defeitos-do-qa-cancelamento-e-peso.md)); ESP-LOG-001 1.9, ESP-TRP-001 1.5; 192 testes unitários e 20 de integração |

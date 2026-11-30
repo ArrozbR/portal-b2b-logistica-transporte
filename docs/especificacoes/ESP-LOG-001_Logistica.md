@@ -5,7 +5,7 @@
 | Campo | Valor |
 |---|---|
 | Identificador | ESP-LOG-001 |
-| Versão | 1.8 |
+| Versão | 1.9 |
 | Status | Em revisão (aguarda o gate G1 do grupo de Teste e Qualidade) |
 | Serviço / Bounded context | `logistica-service`: solicitação de frete, escolha do frete, entrega e rastreio. Grupo 5 (Logística e Transporte) do Portal B2B Distribuído |
 | Autores (PO / Dev / QA) | Grupo 5 — Logística e Transporte (PO e Dev). Revisão de QA: grupo de Teste e Qualidade |
@@ -161,7 +161,7 @@ Os nomes abaixo são os da resposta da API (§7.2).
 | valor_carga | valor monetário | Sim | `valorTotal` do evento; ≥ 0. |
 | comprador_id, fornecedor_id | string | Sim | Do evento. |
 | tipo_carga | enum | Sim | `tipoTransporte` do evento: `"GRANEL"`, `"REFRIGERADO"`, `"CARGA_SECA"` ou `"PERIGOSO"`. |
-| peso_kg | número | Sim | `pesoKg` do evento; > 0. |
+| peso_kg | número (até 3 casas decimais) | Sim | `pesoKg` do evento; > 0. Guardado com 3 casas, como o contrato do grupo de Pedidos manda (gramas). |
 | origem_cidade, origem_uf, destino_cidade, destino_uf | string | Sim | Nome e UF da tabela de cidades (Apêndice A), não o texto recebido. |
 | origem_lat, origem_lon, destino_lat, destino_lon | número | Sim | Da tabela de cidades. |
 | distancia_km | número | Sim | Distância (glossário), 1 casa. |
@@ -741,7 +741,7 @@ Campos do `payload`:
 
 | Tópico | Obrigatórios | Opcionais |
 |---|---|---|
-| `pedido_criado` | `pedidoId`, `fornecedorId`, `produtoId`, `produtoNome` (strings não vazias); `quantidade` (> 0); `unidade` (`KG`, `TON`, `UN`, `CX`, `L`); `pesoKg` (> 0); `tipoTransporte` (`GRANEL`, `REFRIGERADO`, `CARGA_SECA`, `PERIGOSO`); `valorTotal` (≥ 0); `origem` (`{"cidade": string não vazia, "uf": "^[A-Z]{2}$"}`) | `compradorId` (string não vazia ou `null`) e `destino` (local, como `origem`, ou `null`): nulos ou ausentes no pedido de leilão (RN-35); `negociacaoId`, `fornecimentoId` (não usado), `dataEntregaDesejada` (data ou `null`), `status` |
+| `pedido_criado` | `pedidoId`, `fornecedorId`, `produtoId`, `produtoNome` (strings não vazias); `quantidade` (> 0); `unidade` (`KG`, `TON`, `UN`, `CX`, `L`); `pesoKg` (> 0, até 3 casas decimais: RN-01); `tipoTransporte` (`GRANEL`, `REFRIGERADO`, `CARGA_SECA`, `PERIGOSO`); `valorTotal` (≥ 0); `origem` (`{"cidade": string não vazia, "uf": "^[A-Z]{2}$"}`) | `compradorId` (string não vazia ou `null`) e `destino` (local, como `origem`, ou `null`): nulos ou ausentes no pedido de leilão (RN-35); `negociacaoId`, `fornecimentoId` (não usado), `dataEntregaDesejada` (data ou `null`), `status` |
 | `cotacao_recebida` | `cotacaoId`, `solicitacaoFreteId`, `transportadoraId` (strings não vazias); `preco` (> 0); `prazoDias` (inteiro ≥ 1) | `transportadoraNome`, `dataEntregaPrevista`, `validaAte`, `origemCotacao` (`SIMULADA`, `DIGITADA`), `observacoes` (até 500 caracteres ou `null`) |
 | `pedido_atualizado` | `pedidoId`; e `novoStatus` ou `status` (string não vazia) | `statusAnterior`; campos do fechamento do leilão (RN-35): `compradorId` (string não vazia ou `null`), `destino` (local ou `null`), `quantidade` e `pesoKg` (> 0 ou `null`), `valorTotal` (≥ 0 ou `null`), `dataEntregaDesejada` |
 | `rastreio_atualizado` | `pedidoId`, `entregaId`, `transportadoraId`, `sequencia` (inteiro ≥ 1), `tipo`, `descricao`, `ocorridoEm` | Conforme o `tipo` (tabela abaixo) |
@@ -1516,6 +1516,20 @@ Cenário: Dados do motorista conforme o perfil
   Dado E-1 depois do COLETA_REALIZADA
   Quando U-COMP pede a API-16 de E-1 com tipo comprovante-coleta
   Então o texto do PDF mostra "Roberto Nunes (CNH -)", e o mesmo documento pedido por U-ADM mostra "(CNH *******3465)"
+
+# CA-92
+Cenário: Cancelamento ao mesmo tempo que a abertura do frete
+  Dado as duas cópias do serviço no ar
+  Quando, para 40 pedidos diferentes, o pedido_criado (P-1 com outro pedidoId) e o pedido_atualizado {"pedidoId": <o mesmo>, "status": "CANCELADO"} são publicados juntos, sem esperar entre eles
+  Então, depois que os 80 eventos aparecem em processed_events, nenhum desses pedidos tem solicitação ABERTA, COTADA ou SEM_COTACAO
+  E cada pedido tem a solicitação CANCELADA, ou nenhuma solicitação e o cancelamento registrado (RN-06)
+
+# CA-93
+Cenário: Peso da carga com até 3 casas decimais
+  Quando P-1 é publicado com pedidoId "PED-1020" e pesoKg 0.001
+  Então a solicitação é aberta com peso_kg 0.001, a transportadora recebe pesoKg 0.001 e as transportadoras simuladas cotam
+  Quando P-1 é publicado com pedidoId "PED-1021" e pesoKg 0.0001
+  Então em até 10 s há uma mensagem em "logistica.dlt" com failedAtAttempt 1 e error "pesoKg com mais de 3 casas decimais: 0.0001", e nenhuma solicitação para "PED-1021"
 ```
 
 ### RF-14 — Relógio do módulo
@@ -1830,12 +1844,12 @@ Cenário: Nenhuma transportadora com frota, abre a rodada seguinte
 
 | ID | Regra | Exemplo concreto |
 |---|---|---|
-| RN-01 | Origem e destino são procurados na tabela de 132 cidades (Apêndice A) pelo nome, sem diferenciar maiúsculas, acentos e espaços repetidos, e pela UF (exata, maiúscula, garantida pelo contrato). A solicitação grava o nome e a UF da tabela. Origem fora da tabela → DLT com `error` `"Cidade de origem desconhecida: <origem recebida>"`; depois, o mesmo para o destino. | `"  sao   paulo "`/`SP` → São Paulo. `Atlântida`/`MT` → DLT. |
+| RN-01 | Origem e destino são procurados na tabela de 132 cidades (Apêndice A) pelo nome, sem diferenciar maiúsculas, acentos e espaços repetidos, e pela UF (exata, maiúscula, garantida pelo contrato). A solicitação grava o nome e a UF da tabela. Origem fora da tabela → DLT com `error` `"Cidade de origem desconhecida: <origem recebida>"`; depois, o mesmo para o destino. Depois das cidades, `pesoKg` com mais de 3 casas decimais (o contrato do grupo de Pedidos manda até 3, em gramas) → DLT na primeira tentativa, com `error` `"pesoKg com mais de 3 casas decimais: <peso recebido>"`; vale também para o `pesoKg` do fechamento (RN-35). | `"  sao   paulo "`/`SP` → São Paulo. `Atlântida`/`MT` → DLT. `pesoKg` 0.001 → solicitação com `peso_kg` 0.001; 0.0001 → DLT (CA-93). |
 | RN-02 | `distancia_km` = `arredondar(haversine × 1,3; 1 casa)`, com as coordenadas da tabela. | Sorriso/MT → Santos/SP: 2091.1. Rio Verde/GO → Paranaguá/PR: 1163.0. |
 | RN-03 | `data_coleta_prevista` = próximo dia útil da data **UTC** de `aberta_em`. | `2026-11-10T12:00Z` → `2026-11-11`; `2026-11-13T12:00Z` → `2026-11-16`. |
 | RN-04 | `prazo_decisao_em` = `aberta_em` + `PRAZO_DECISAO_SEGUNDOS` (43200 s = 12 h). | `2026-11-10T12:00:00.000Z` → `2026-11-11T00:00:00.000Z`. |
 | RN-05 | Há no máximo uma solicitação por `pedidoId` em cada rodada; as rodadas seguintes só abrem pela RN-36. Um segundo `pedido_criado` para o mesmo pedido, com outro `eventId`, é ignorado: não altera, não publica, não vai à DLT. | CA-03. |
-| RN-06 | `pedido_atualizado` CANCELADO de um pedido sem solicitação registra o cancelamento. Um `pedido_criado` posterior desse pedido não abre solicitação, não publica e não vai à DLT. | CA-08. |
+| RN-06 | `pedido_atualizado` CANCELADO de um pedido sem solicitação registra o cancelamento. Um `pedido_criado` posterior desse pedido não abre solicitação, não publica e não vai à DLT. Vale também quando os dois chegam ao mesmo tempo (RN-38). | CA-08, CA-92. |
 | RN-07 | Há no máximo uma cotação por (solicitação, transportadora). Uma segunda é ignorada e a primeira fica como está. | CA-10. |
 | RN-08 | A cotação recebida com a solicitação aberta tem `status` `"VALIDA"`; com a solicitação em qualquer outro status, `"RECUSADA_TARDE"`. Cotação tardia é guardada, aparece na API-05 e na API-07, e não pode ser escolhida. Solicitação inexistente → DLT `"Solicitação desconhecida: <id>"`. | CA-12. |
 | RN-09 | A primeira cotação válida muda a solicitação de `ABERTA` ou `SEM_COTACAO` para `COTADA`. | CA-09, CA-13. |
@@ -1867,6 +1881,7 @@ Cenário: Nenhuma transportadora com frota, abre a rodada seguinte
 | RN-35 | Pedido de leilão (D26): o pedido nasce na abertura do leilão, e o comprador só é definido no fechamento (professor, 12/11/2026). Um `pedido_criado` sem `compradorId` ou sem `destino` (nulo, ausente ou vazio) é guardado em `pedido_aguardando`, sem solicitação. Um `pedido_atualizado` que não seja `CANCELADO` e traga `compradorId` ou `destino` é um fechamento, seja qual for o status (Q-13); dele valem `compradorId`, `destino`, `quantidade`, `pesoKg`, `valorTotal` e `dataEntregaDesejada` não nulos. Pedido e fechamento são guardados em separado e juntados com o fechamento por cima; um valor nulo nunca apaga outro. Quando há pedido e o resultado tem `compradorId` e `destino`, a solicitação abre (RF-01), com o `correlationId` do `pedido_criado`, e a linha é apagada. Fechamento de pedido que já tem solicitação, ou que foi cancelado, é ignorado. Cancelamento apaga a linha (RN-06 continua valendo). Cidade fora da tabela no fechamento → DLT na hora (RN-01). | P-L + F-L → solicitação com o comprador e o valor de F-L. CA-83 a CA-86. |
 | RN-36 | Nova rodada (D27): o frete indisponível não encerra o pedido, porque o grupo de Pedidos não o cancela (a venda já foi concluída e o estoque já teve baixa; ESP-PED-001, RN-22 e D-05). Na mesma transação do `frete_indisponivel` (RN-11 ou RN-24), o serviço abre outra solicitação para o mesmo pedido, com `rodada` + 1 e a mesma carga (produto, valor, comprador, fornecedor, tipo, peso, origem, destino e `dataEntregaDesejada`). Tudo o mais recomeça como no RF-01: `id` novo, `aberta_em` = agora, coleta, prazo de 12 h, rodada de 10 s, status `ABERTA` e `solicitacao_frete_criada` com o `correlationId` do pedido e `rodada`. As entregas da nova rodada começam na `tentativa` 1. Não há limite de rodadas: sem cotação, cada rodada dura no mínimo os 10 s reais e as 12 h do módulo. O cancelamento (RN-20) age sobre a rodada mais recente. As notificações `SEM_COTACAO`, `FRETE_INDISPONIVEL` dizem que uma nova cotação foi aberta, e não que o pedido será cancelado. | S-2 sem cotação: no fim do prazo, S-2 fica `INDISPONIVEL` e a rodada 2 abre `ABERTA`. CA-87, CA-88. |
 | RN-34 | Documentos (API-16): PDF gerado na hora com os dados atuais da entrega (API-09), em qualquer status, inclusive `CANCELADA` e `ENTREGUE`. Todo documento tem, no cabeçalho, "Portal B2B - <título>", "Nº <número>" e "Emitido em <hora do módulo, horário de Brasília> (hora do módulo)", e a marca d'água "DOCUMENTO DEMONSTRATIVO - SEM VALOR FISCAL". Títulos: `cte` "CT-e - Conhecimento de Transporte Eletrônico"; `romaneio` "Romaneio de carga"; `nota-fiscal` "Nota fiscal de venda"; `comprovante-coleta` "Comprovante de coleta". Número = `int(sha1("<tipo>:<id da entrega>") em hexadecimal, 8 primeiros dígitos) mod 1000000`, com 6 dígitos (zeros à esquerda): o mesmo documento tem sempre o mesmo número. Campos ainda vazios aparecem como "a definir" (placa, motorista) ou "-". `comprovante-coleta` só existe com `coletada_em` preenchido; antes → 409 `DOCUMENTO_INDISPONIVEL`. | E-1: cte 154995, romaneio 154205, nota-fiscal 448765, comprovante-coleta 600897. CA-80, CA-81. |
+| RN-38 | Um pedido de cada vez: o `pedido_criado`, o `pedido_atualizado` (fechamento ou cancelamento) e o `rastreio_atualizado` de um mesmo pedido chegam por tópicos diferentes e podem ser tratados ao mesmo tempo pelas duas cópias. Cada um trava o pedido (trava consultiva do Postgres, `pg_advisory_xact_lock` sobre `"pedido:<pedidoId>"`, presa à transação) antes de ler ou gravar qualquer linha do pedido; o outro espera o commit. A rotina de prazos, que já travou a solicitação ao escolhê-la, só tenta a trava (`pg_try_advisory_xact_lock`): se o pedido estiver ocupado, deixa a solicitação para o segundo seguinte. Resultado: abertura e cancelamento simultâneos nunca deixam o pedido cancelado com frete aberto, e o cancelamento sempre vê a rodada nova aberta pelo frete indisponível (RN-36). | Abertura e cancelamento do mesmo pedido publicados juntos → solicitação `CANCELADA`, ou nenhuma solicitação e o cancelamento registrado. CA-92. |
 
 ## 10. Catálogo de erros
 
@@ -2018,7 +2033,7 @@ O pedido de teste é criado pelo `pedidos-falso` (`POST /api/v1/pedidos-falso/pe
 
 | Requisito | Regras | Interfaces | Critérios de aceitação |
 |---|---|---|---|
-| RF-01 | RN-01 a RN-06, RN-30 | `pedido_criado`, `solicitacao_frete_criada`, `logistica.dlt` | CA-01 a CA-08 |
+| RF-01 | RN-01 a RN-06, RN-30, RN-38 | `pedido_criado`, `solicitacao_frete_criada`, `logistica.dlt` | CA-01 a CA-08, CA-92, CA-93 |
 | RF-02 | RN-07 a RN-09 | `cotacao_recebida`, API-05 | CA-09 a CA-13 |
 | RF-03 | RN-10 | Rotina de prazos | CA-14. Sem CA de erro: a rotina não recebe entrada do usuário |
 | RF-04 | RN-11 | Rotina de prazos, `frete_indisponivel` | CA-15 |
@@ -2027,7 +2042,7 @@ O pedido de teste é criado pelo `pedidos-falso` (`POST /api/v1/pedidos-falso/pe
 | RF-07 | RN-13 a RN-17 | API-06 | CA-34 a CA-36. Erros compartilhados com RF-06 (CA-26 a CA-32) |
 | RF-08 | RN-13, RN-18 | Rotina de prazos, `frete_selecionado` | CA-37. Sem CA de erro: a rotina não recebe entrada; o conflito com o comprador está em CA-31 |
 | RF-09 | RN-19, RN-26 | API-07 | CA-38 a CA-40 |
-| RF-10 | RN-06, RN-20 | `pedido_atualizado` | CA-08, CA-41 a CA-43 |
+| RF-10 | RN-06, RN-20, RN-38 | `pedido_atualizado` | CA-08, CA-41 a CA-43, CA-92 |
 | RF-20 | RN-01, RN-05, RN-06, RN-35 | `pedido_criado`, `pedido_atualizado`, `solicitacao_frete_criada` | CA-83 a CA-86 |
 | RF-21 | RN-11, RN-24, RN-36 | Rotina de prazos, `rastreio_atualizado`, `frete_indisponivel`, `solicitacao_frete_criada`, API-04, API-11 | CA-87, CA-88 |
 | RF-11 | RN-21, RN-22, RN-25 | `rastreio_atualizado`, `entrega_concluida`, API-09, API-10 | CA-44 a CA-50 |
@@ -2101,6 +2116,7 @@ Q-03, Q-04, Q-05 e Q-11 têm decisão tomada e implementada; o que falta é a co
 
 | Versão | Data | Autor | Mudança |
 |---|---|---|---|
+| 1.9 | 2026-11-30 | Grupo 5 | Dois defeitos achados pelo QA. (1) Cancelamento ao mesmo tempo que a abertura do frete deixava o pedido cancelado com a solicitação ABERTA: agora cada evento trava o pedido antes de ler ou gravar (RN-38, nova; RN-06; CA-92). (2) `pesoKg` 0.001 era arredondado para 0,00 pelo banco e recusado: `peso_kg` passa a ter 3 casas decimais, como o contrato do grupo de Pedidos (migração 009), e um peso com mais de 3 casas vai para a DLT na primeira tentativa (RN-01, CA-93). |
 | 1.8 | 2026-11-27 | Grupo 5 | Descrição da ocorrência (API-15) de 1 a 500 caracteres, e não mais de 5 a 500, como no mockup publicado do grupo de UX (UX-RAS-08). Os espaços das pontas continuam saindo antes de contar: só espaços → 422 (RN-33, CA-79). |
 | 1.7 | 2026-11-23 | Grupo 5 | Telefone e CNH do motorista conforme o perfil (RN-37, CA-91; CA-44 e CA-55 ajustados). `dataEntregaDesejada` no `solicitacao_frete_criada` (§7.4), para a transportadora ver o prazo do comprador. Rota da entrega pelas estradas (ESP-TRP-001 1.4). |
 | 1.6 | 2026-11-23 | Grupo 5 | Botão "Marcar todas como lidas" no sino: rota nova API-19 (RF-17, RN-32, CA-89). Tipo da ocorrência (`ATRASO`, `AVARIA`, `DESVIO_ROTA`, `OUTRO`), pedido pela versão publicada do mockup do grupo de UX: opcional na API-15 (padrão `OUTRO`), devolvido na API-14 e na API-10 e citado na notificação (§6.1, RN-33, CA-90; migração 008). CA-01 a CA-88 sem mudança. |
