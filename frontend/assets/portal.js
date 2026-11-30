@@ -108,12 +108,17 @@ const Portal = (() => {
     completa: (iso) => (iso ? fmtCompleta.format(new Date(iso)).replace(',', '') : '—'),
     data: (isoData) => (isoData ? fmtData.format(new Date(`${isoData}T00:00:00Z`)) : '—'),
     moeda: (v) => (v == null ? '—' : Number(v).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })),
+    // Abaixo de 1 t, o peso sai em kg (até 3 casas, como o contrato de Pedidos): em toneladas com
+    // 1 casa, 0,001 kg aparecia como "0 t".
     peso: (kg) => {
       if (kg == null) return '—';
-      const t = Number(kg) / 1000;
-      return `${t.toLocaleString('pt-BR', { maximumFractionDigits: 1 })} toneladas (${Number(kg).toLocaleString('pt-BR')} kg)`;
+      const quilos = `${Number(kg).toLocaleString('pt-BR', { maximumFractionDigits: 3 })} kg`;
+      if (Number(kg) < 1000) return quilos;
+      return `${(Number(kg) / 1000).toLocaleString('pt-BR', { maximumFractionDigits: 1 })} toneladas (${quilos})`;
     },
-    toneladas: (kg) => `${(Number(kg) / 1000).toLocaleString('pt-BR', { maximumFractionDigits: 1 })} t`,
+    toneladas: (kg) => (Number(kg) < 1000
+      ? `${Number(kg).toLocaleString('pt-BR', { maximumFractionDigits: 3 })} kg`
+      : `${(Number(kg) / 1000).toLocaleString('pt-BR', { maximumFractionDigits: 1 })} t`),
     porcentagem: (p) => `${Math.round(Number(p || 0) * 100)}%`,
     precoTkm: (v) => (v == null ? '—' : `R$ ${Number(v).toLocaleString('pt-BR', { minimumFractionDigits: 3, maximumFractionDigits: 3 })}/t·km`),
     relativo(isoAlvo, isoAgora) {

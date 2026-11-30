@@ -54,6 +54,7 @@ Os dois ficariam parados. A regra geral é **travar o pedido antes de qualquer l
 | `logistica.solicitacao_frete.peso_kg` | 2 casas | 3 casas (migração `009_peso_tres_casas.sql`) |
 | `transportadoras.solicitacao_recebida.peso_kg` | 2 casas | 3 casas (migração `006_peso_tres_casas.sql`) |
 | Peso com mais de 3 casas (fora do contrato) | Falhava no banco, tentava 3 vezes e ia para a DLT | Vai direto para a DLT, com a mensagem "pesoKg com mais de 3 casas decimais" |
+| Telas (listas, comparação, rastreio) | O peso aparecia em toneladas com 1 casa: 0,001 kg virava "0 t" | Abaixo de 1 t, aparece em kg, com até 3 casas ("0,001 kg"); de 1 t para cima, continua em toneladas |
 
 O máximo continua o mesmo (10 dígitos antes da vírgula). Conferido: um pedido de 0,001 kg abre o frete com o peso exato nos dois serviços e recebe cotações (o preço tem um mínimo, então nunca sai zero).
 
