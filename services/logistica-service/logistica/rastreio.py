@@ -28,7 +28,7 @@ from comum.outbox import gravar_evento
 from . import SCHEMA, SERVICO
 from .notificacoes import (COMPRADOR, FORNECEDOR, notificar, texto_coleta_realizada, texto_entrega_realizada,
                            texto_motorista_escalado, texto_previsao_atualizada)
-from .servico import Logistica
+from .servico import Logistica, travar_pedido
 
 log = logging.getLogger(__name__)
 
@@ -45,6 +45,9 @@ class Rastreio:
 
     async def registrar_rastreio(self, conn: AsyncConnection, envelope: dict) -> str:
         ev = validar_payload("rastreio_atualizado", envelope["payload"])
+        # Pedido antes da linha da entrega, na mesma ordem do cancelamento: a viagem recusada pode
+        # abrir uma nova rodada, e o cancelamento precisa ver essa rodada (RN-38).
+        await travar_pedido(conn, ev["pedidoId"])
         entrega = await buscar_um(conn, """
             SELECT e.*, s.comprador_id, s.fornecedor_id, s.correlation_id
               FROM logistica.entrega e JOIN logistica.solicitacao_frete s ON s.id = e.solicitacao_id

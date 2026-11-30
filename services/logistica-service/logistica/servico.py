@@ -40,7 +40,7 @@ from .pedidos import dados_do_fechamento, faltando_para_o_frete, mesclar
 from .notificacoes import (COMPRADOR, FORNECEDOR, notificar, texto_cotacoes_disponiveis, texto_frete_escolhido,
                            texto_frete_indisponivel, texto_sem_cotacao, texto_sem_transportadora,
                            texto_transportadora_trocada)
-from .regras import CotacaoCandidata, escolher_automaticamente
+from .regras import CASAS_DO_PESO, CotacaoCandidata, escolher_automaticamente, peso_dentro_das_casas
 
 log = logging.getLogger(__name__)
 
@@ -55,6 +55,31 @@ STATUS_ENTREGA_ATIVA = ("AGUARDANDO_ALOCACAO", "AGUARDANDO_COLETA", "EM_TRANSITO
 class Prazos:
     rodada_segundos: int = 10          # rodada automática (tempo do kit), em HORA REAL
     decisao_segundos: int = 12 * 3600  # prazo para o comprador decidir (D4), no relógio do módulo
+
+
+async def travar_pedido(conn: AsyncConnection, pedido_id: str) -> None:
+    """Trava o pedido até o fim da transação (RN-38 da ESP-LOG-001).
+
+    O `pedido_criado`, o `pedido_atualizado` (fechamento ou cancelamento) e o `rastreio_atualizado`
+    de um mesmo pedido chegam por tópicos diferentes e podem ser tratados ao mesmo tempo pelas duas
+    cópias. Sem a trava, a abertura do frete e o cancelamento conferiam a situação antes de a outra
+    transação gravar, e o pedido ficava cancelado com a solicitação ABERTA (achado do QA, 30/11/2026).
+
+    É uma trava consultiva do Postgres (`pg_advisory_xact_lock`), presa à transação: sai sozinha no
+    commit ou no rollback e vale para as duas cópias, porque fica no banco. Quem a usa trava o pedido
+    ANTES de qualquer linha, sempre na mesma ordem, para não haver espera cruzada.
+    """
+    await conn.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (f"pedido:{pedido_id}",))
+
+
+async def tentar_travar_pedido(conn: AsyncConnection, pedido_id: str) -> bool:
+    """Como `travar_pedido`, mas sem esperar: devolve False se outra transação está com o pedido.
+
+    Para quem já travou uma linha antes de saber o pedido (a rotina de prazos): esperar ali poderia
+    cruzar com um cancelamento que trava o pedido e espera a mesma linha.
+    """
+    linha = await buscar_um(conn, "SELECT pg_try_advisory_xact_lock(hashtext(%s)) AS travou", (f"pedido:{pedido_id}",))
+    return bool(linha["travou"])
 
 
 def iso(momento: datetime) -> str:
@@ -75,6 +100,7 @@ class Logistica:
         """pedido_criado. Com comprador e destino, abre a solicitação; sem eles (leilão), espera o fechamento."""
         pedido = validar_payload("pedido_criado", envelope["payload"])
         self._conferir_cidades(pedido)
+        await travar_pedido(conn, pedido["pedidoId"])  # antes de olhar o cancelamento (RN-38)
         if await self._cancelado(conn, pedido["pedidoId"]):
             return None
         aguardando = await buscar_um(conn, "SELECT 1 FROM logistica.pedido_aguardando WHERE pedido_id = %s",
@@ -85,11 +111,16 @@ class Logistica:
 
     @staticmethod
     def _conferir_cidades(dados: dict) -> None:
-        """Cidade fora da lista nunca vai dar certo: DLT direto, já na chegada do evento."""
+        """Cidade fora da lista ou peso com mais casas do que o contrato nunca vão dar certo: DLT direto."""
         for campo in ("origem", "destino"):
             local = dados.get(campo)
             if local and buscar_cidade(local["cidade"], local["uf"]) is None:
                 raise EventoInvalido(f"Cidade de {campo} desconhecida: {local}")
+        # O contrato de Pedidos manda o peso com até 3 casas (gramas), e o banco guarda 3. Mais que
+        # isso falharia no banco e seria tentado três vezes à toa antes de ir para a DLT (RN-01).
+        peso = dados.get("pesoKg")
+        if peso is not None and not peso_dentro_das_casas(peso):
+            raise EventoInvalido(f"pesoKg com mais de {CASAS_DO_PESO} casas decimais: {peso}")
 
     async def _cancelado(self, conn: AsyncConnection, pedido_id: str) -> bool:
         if await buscar_um(conn, "SELECT 1 FROM logistica.pedido_cancelado WHERE pedido_id = %s", (pedido_id,)):
@@ -449,6 +480,8 @@ class Logistica:
     async def atualizar_pedido(self, conn: AsyncConnection, envelope: dict) -> str | None:
         """pedido_atualizado: cancelamento, ou fechamento do leilão com comprador e destino (D26)."""
         dados = validar_payload("pedido_atualizado", envelope["payload"])
+        # Cancelamento e fechamento disputam o pedido com a abertura do frete (RN-38).
+        await travar_pedido(conn, dados["pedidoId"])
         novo_status = (dados.get("novoStatus") or dados.get("status") or "").upper()
         if novo_status == "CANCELADO":
             return await self.cancelar_pedido(conn, dados["pedidoId"])
@@ -470,6 +503,7 @@ class Logistica:
 
     async def cancelar_pedido(self, conn: AsyncConnection, pedido_id: str) -> str:
         """Pedido cancelado pelo grupo de Pedidos: encerra a solicitação ou a entrega."""
+        await travar_pedido(conn, pedido_id)  # a trava é reentrante: travar de novo na mesma transação não espera
         # Pedido de leilão que ainda esperava o fechamento: não espera mais.
         await conn.execute("DELETE FROM logistica.pedido_aguardando WHERE pedido_id = %s", (pedido_id,))
 
@@ -571,6 +605,10 @@ class Logistica:
                  FOR UPDATE SKIP LOCKED
             """, (agora,))
             if linha is None:
+                return False
+            # O encerramento abre a próxima rodada (D27). Se um cancelamento está com o pedido, fica
+            # para o próximo segundo: esperar aqui, com a linha já travada, cruzaria com ele (RN-38).
+            if not await tentar_travar_pedido(conn, linha["pedido_id"]):
                 return False
             with correlacao(linha["correlation_id"]):
                 await self._encerrar_sem_cotacao(conn, linha, agora)

@@ -68,6 +68,25 @@ async def _publicar(topico: str, envelope: dict | list[dict], vezes: int = 1) ->
         await produtor.stop()
 
 
+async def _publicar_juntos(eventos: list[tuple[str, dict]]) -> None:
+    produtor = AIOKafkaProducer(bootstrap_servers=KAFKA, acks="all", enable_idempotence=True)
+    await produtor.start()
+    try:
+        envios = [await produtor.send(topico, json.dumps(env).encode(), key=env["aggregateId"].encode())
+                  for topico, env in eventos]
+        await asyncio.gather(*envios)
+    finally:
+        await produtor.stop()
+
+
+def publicar_juntos(eventos: list[tuple[str, dict]]) -> None:
+    """Publica vários eventos (tópico, envelope) de uma vez, sem esperar a confirmação de cada um.
+
+    Serve para provocar o processamento simultâneo de eventos de tópicos diferentes.
+    """
+    asyncio.run(_publicar_juntos(eventos))
+
+
 def publicar(topico: str, payload: dict, chave: str) -> dict:
     """Publica um evento qualquer (envelope do kit) e devolve o envelope."""
     envelope = montar_envelope(topico, "testes-integracao", chave, payload)
