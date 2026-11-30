@@ -43,6 +43,21 @@ def escolher_automaticamente(cotacoes: list[CotacaoCandidata],
     )
 
 
+# --------------------------------------------------------------------------- peso da carga
+
+CASAS_DO_PESO = 3  # gramas: o que o contrato do grupo de Pedidos manda (ESP-PED-001) e o banco guarda
+
+
+def peso_dentro_das_casas(peso_kg: float | int | str | Decimal) -> bool:
+    """O peso tem no máximo CASAS_DO_PESO casas decimais (0,001 kg sim; 0,0001 kg não).
+
+    Usa o texto do número (`str`), e não o float: 0.001 em ponto flutuante não é exatamente
+    0,001, mas `str(0.001)` é "0.001", que é o que veio no JSON.
+    """
+    valor = Decimal(str(peso_kg))
+    return valor == valor.quantize(Decimal(1).scaleb(-CASAS_DO_PESO))
+
+
 # --------------------------------------------------------------------------- comparação (D6)
 
 MAIS_BARATA = "MAIS_BARATA"

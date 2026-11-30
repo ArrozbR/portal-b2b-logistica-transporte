@@ -2,7 +2,8 @@ from decimal import Decimal
 
 import pytest
 
-from logistica.regras import CotacaoCandidata, escolher_automaticamente, ocultar_dados_do_motorista
+from logistica.regras import (CotacaoCandidata, escolher_automaticamente, ocultar_dados_do_motorista,
+                              peso_dentro_das_casas)
 
 
 def cotacao(id_, transportadora, preco, prazo):
@@ -52,3 +53,11 @@ def test_dados_do_motorista_dependem_do_perfil(perfil, telefone, cnh):
     assert (visivel["motorista_cnh_mascarada"] is not None) is cnh
     assert entrega["motorista_telefone"] == "(41) 90000-0001"  # o original não muda
 
+
+@pytest.mark.parametrize("peso, aceito", [
+    (0.001, True), (24000, True), (24000.0, True), (1234.567, True), ("0.010", True),
+    (0.0001, False), (1234.5678, False), (1e-7, False),
+])
+def test_peso_ate_tres_casas_decimais(peso, aceito):
+    # Contrato do grupo de Pedidos: pesoKg em quilos, até 3 casas (achado do QA em 30/11/2026).
+    assert peso_dentro_das_casas(peso) is aceito
