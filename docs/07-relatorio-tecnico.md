@@ -523,13 +523,13 @@ As especificações [ESP-LOG-001](especificacoes/ESP-LOG-001_Logistica.md) (20 r
 | Grupo | Pendência |
 |---|---|
 | Mercado, Negociação e Pedidos | Proposta atendida (ESP-PED-001 v2.1). Respostas à issue #1: início da cotação no `AGUARDANDO_FRETE` (ADR-027), nova rodada no frete indisponível (ADR-028), venda concluída no fechamento |
-| Infraestrutura | Tópicos novos e consumidores novos (fora dos 18 oficiais); `RS256` no segredo `auth-jwt`; nossas telas em `frontends/apps/logistica/`; cadastrar os Secrets da AWS no nosso repositório (colaborador adicionado em 27/11/2026) |
-| Banco de Dados | Aplicar as migrações no RDS, no lugar das tabelas do kit nos nossos schemas |
+| Infraestrutura | Atendido em 30/11/2026: 4 tópicos novos oficiais, consumidores no `CONTRACTS.md`, nossas telas em `/logistica/`, Secrets e deploy pelo GitHub Actions. Falta: incluir as migrações novas (logística 009, transportadoras 006) no `aws-migrate-logistica.sh` e confirmar `RS256` no segredo `auth-jwt` (L18) |
+| Banco de Dados | A Infra aplica as nossas migrações no RDS. Falta combinar com o grupo de Banco de Dados que o DDL oficial dos nossos schemas são as nossas migrações, e não o modelo único do DR-BD-002 (L20) |
 | Fornecimento e Produtos | Atendido em 10/11/2026: listas confirmadas, origem do fornecimento em cidade e UF e `pesoUnitarioKg` no produto. Falta só avisar que já usamos RS256 |
 | Autenticação | Tipos de carga da transportadora no `empresa_cadastrada` (ADR-029); confirmar que o refresh mantém o contexto escolhido. O administrador do módulo já está resolvido pelo `platform_role` `PLATFORM_ADMIN` (ADR-026) |
 | Turma | Padrão único do erro: `codigo` (nós e Produtos) ou `code` (proposta da Autenticação) |
 | Teste e Qualidade | Rodada de QA de 30/11/2026: aprovação parcial, com dois defeitos (cancelamento simultâneo à abertura e peso de 0,001 kg), corrigidos no mesmo dia (ADR-030, ESP-LOG-001 1.9, ESP-TRP-001 1.5). Falta o QA repetir os dois cenários e rodar os testes de integração; e a revisão das ESPs (gate G1) |
-| UX/UI | Pediram (27/11/2026) um guia para a tela de rastreamento deles, cobrada pelo professor: entregue em `docs/contratos/ux-rastreamento/` (mapa real com a rota pelas estradas, patch testado e o mapa para a nossa API). Falta o grupo aplicar |
+| UX/UI | Guia da tela de rastreamento (27/11/2026) aplicado pelo grupo em 29/11/2026: o `projeto-final` deles tem o mapa real com a rota pelas estradas e os links diretos da Vercel corrigidos |
 | Professor | P1 (posição simulada), P2 (escolha pelo comprador), P3 (tópicos novos), data da apresentação |
 
 ## 16. Referências

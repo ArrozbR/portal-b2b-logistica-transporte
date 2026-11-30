@@ -33,7 +33,7 @@ Regras de negócio que fogem do kit: o comprador escolhe o frete em até 12 h (a
 | `docs/01-contexto-e-escopo.md` | O que o kit define, o que o professor pediu, escopo e glossário |
 | `docs/02-arquitetura-proposta.md` | Responsabilidades, fluxo, estados, escolha, rastreio, relógio, notificações, modelo de dados, API, pontos de sistemas distribuídos |
 | `docs/03-eventos-e-integracoes.md` | Payloads, tópicos novos e pedidos a outros grupos |
-| `docs/04-analise-do-kit.md` | Problemas do kit (K1 a K11 do grupo de Produtos; L1 a L16 nossos) |
+| `docs/04-analise-do-kit.md` | Problemas do kit e divergências com outros grupos (K1 a K11 do grupo de Produtos; L1 a L20 nossos) |
 | `docs/05-plano-de-trabalho.md` | Etapas 0 a 5, testes e roteiro da demonstração |
 | `docs/06-pauta-de-decisoes.md` | Decisões D1 a D25 e perguntas ao professor |
 | `docs/07-relatorio-tecnico.md` | Relatório técnico: arquitetura, testes e resultados, limitações, ADR-001 a ADR-025 |
