@@ -73,6 +73,21 @@ Por áudio, o grupo de UX contou que o professor está cobrando deles a tela de 
 - **O produto deles está congelado** (cada arquivo tem SHA-256 num manifesto da homologação). Por isso o guia manda copiar o produto para uma pasta nova antes de aplicar o patch.
 - **Dados reais:** o guia explica por que a página na Vercel ainda não consegue ler a nossa API (outro endereço, sem CORS, certificado HTTPS da AWS com problema e login) e dá o mapa dos campos da fixture deles para as nossas rotas, caso o professor peça a integração.
 
+### O SQL do grupo de Banco de Dados (30/11/2026)
+
+A Infra avisou que vai aplicar no kit o SQL do grupo de Banco de Dados (o DR-BD-002), por orientação do professor, e pediu que cada grupo conferisse se os seus serviços continuam funcionando.
+
+**O que o SQL deles faz:** cria 13 tabelas no schema `public` (empresa, produto, pedido, `transportadora`, `solicitacao_frete`, `cotacao_frete`...). Não cria usuários nem schemas, e não apaga nada.
+
+**Por que os nossos serviços não são afetados:** o nosso código só usa as tabelas dos nossos schemas, sempre com o schema no nome (`logistica.solicitacao_frete`, `transportadoras.transportadora`). As tabelas de mesmo nome no `public` não se misturam com as nossas.
+
+| Se a Infra aplicar o SQL do Banco… | Resultado |
+|---|---|
+| Junto com o que já existe | Os nossos serviços continuam funcionando. **Testado:** aplicado no nosso banco local, por cima do nosso, os 20 testes de integração passaram |
+| No lugar do que já existe (banco novo só com o SQL deles) | Os nossos serviços param: o usuário `svc_logistica` e os nossos schemas deixam de existir |
+
+A própria spec do grupo de Banco diz que o banco único não atende a exigência de "nove serviços com bancos próprios" (CA-050). Pedimos à Infra esta ordem: usuários e schemas do kit, depois o SQL do Banco, depois o nosso `aws-migrate-logistica.sh`. As nossas migrações não se perdem, porque o script as baixa do nosso repositório (L20 em `docs/04-analise-do-kit.md`).
+
 ## 5. Perguntas que o professor pode fazer
 
 **Por que dois workflows e não um?**
@@ -83,6 +98,9 @@ Não. A AWS guarda as senhas no Secrets Manager e as entrega ao contêiner como 
 
 **Se o deploy quebrar, como saber?**
 Na aba Actions do GitHub. O workflow fica vermelho quando o contêiner não continua rodando depois de subir, e mostra as últimas 40 linhas do log.
+
+**O grupo de Banco de Dados fez um banco único. Por que vocês não usam as tabelas dele?**
+Porque o kit e o professor pedem um banco por serviço, e a própria spec do grupo de Banco diz que o modelo único não atende isso (CA-050). As tabelas deles ficam no `public` e convivem com as nossas: testamos com o SQL deles aplicado, e os 20 testes de integração passaram.
 
 **Por que a tela de vocês é diferente da do UX em alguns pontos (documentos em PDF, telefone para o fornecedor)?**
 A tela do UX é uma demonstração sem serviço por trás, e por isso só mostra avisos. A nossa usa dados do serviço, que também são fictícios. O telefone e a CNH seguem o perfil (RN-37): o comprador não vê nenhum dos dois.

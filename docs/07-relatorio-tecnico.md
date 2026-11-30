@@ -524,7 +524,7 @@ As especificações [ESP-LOG-001](especificacoes/ESP-LOG-001_Logistica.md) (20 r
 |---|---|
 | Mercado, Negociação e Pedidos | Proposta atendida (ESP-PED-001 v2.1). Respostas à issue #1: início da cotação no `AGUARDANDO_FRETE` (ADR-027), nova rodada no frete indisponível (ADR-028), venda concluída no fechamento |
 | Infraestrutura | Atendido em 30/11/2026: 4 tópicos novos oficiais, consumidores no `CONTRACTS.md`, nossas telas em `/logistica/`, Secrets e deploy pelo GitHub Actions. Falta: incluir as migrações novas (logística 009, transportadoras 006) no `aws-migrate-logistica.sh` |
-| Banco de Dados | A Infra aplica as nossas migrações no RDS. Falta combinar com o grupo de Banco de Dados que o DDL oficial dos nossos schemas são as nossas migrações, e não o modelo único do DR-BD-002 (L20) |
+| Banco de Dados | A Infra vai aplicar o SQL do grupo de Banco (DR-BD-002) no kit. Testado: aplicado junto com o que existe, os nossos 20 testes de integração passam; no lugar do `01-init.sql`, os nossos serviços param (L20). Falta a Infra confirmar a ordem (usuários e schemas, SQL do Banco, nossas migrações) e o grupo de Banco registrar que o DDL dos nossos schemas são as nossas migrações |
 | Fornecimento e Produtos | Atendido em 10/11/2026: listas confirmadas, origem do fornecimento em cidade e UF e `pesoUnitarioKg` no produto. Falta só avisar que já usamos RS256 |
 | Autenticação | Tipos de carga da transportadora no `empresa_cadastrada` (ADR-029); confirmar que o refresh mantém o contexto escolhido. O administrador do módulo já está resolvido pelo `platform_role` `PLATFORM_ADMIN` (ADR-026) |
 | Turma | Padrão único do erro: `codigo` (nós e Produtos) ou `code` (proposta da Autenticação) |
