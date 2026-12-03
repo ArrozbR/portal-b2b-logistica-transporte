@@ -189,6 +189,8 @@ As imagens sobem só com as variáveis que a AWS injeta (`DB_*`, `KAFKA_BOOTSTRA
 
 **Cuidado com o relógio do módulo na AWS:** a hora do módulo é calculada pelo tempo real que passou desde o último ajuste. Se o relógio ficar acelerado quando o ambiente desliga, as 10 h desligado contam no fator (em 360×, 150 dias de módulo). Antes da meia-noite, o administrador deve voltar o relógio para 1×.
 
+**Situação na AWS em 03/12/2026 (L20, L21):** a Infra zerou o RDS em 01/12 (PostgreSQL 17) e o recriou só com o baseline do grupo de Banco de Dados (BDSD, 13 tabelas no `public`), que passou a controlar o banco: mudanças entram por `migrations/` do repositório deles. Os nossos schemas deixaram de existir lá, então os dois serviços sobem, mas não têm tabelas. O nosso DDL no formato do BDSD está em `docs/contratos/bdsd/logistica-transportadoras.sql` (gerado das migrações por `python -m comum.ferramentas.gerar_ddl_bdsd`). Testado num PostgreSQL 17 limpo sem as roles (aplica sem erro) e no nosso ambiente com os schemas recriados só a partir dele ao lado do baseline do BDSD (estrutura idêntica; 20 testes de integração passam). Falta o grupo de Banco aplicá-lo. O frontend da AWS também mudou: um contêiner só, do repositório do UX, serve `/` e todas as telas, e as nossas telas só voltam se entrarem nele (`projeto-final/public/logistica/`). Até lá, a demonstração completa roda no ambiente local (`docker compose up -d --build`).
+
 ## 11. Testes e validação
 
 ### 11.1 Testes automatizados
@@ -524,12 +526,12 @@ As especificações [ESP-LOG-001](especificacoes/ESP-LOG-001_Logistica.md) (20 r
 |---|---|
 | Mercado, Negociação e Pedidos | Proposta atendida (ESP-PED-001 v2.1). Respostas à issue #1: início da cotação no `AGUARDANDO_FRETE` (ADR-027), nova rodada no frete indisponível (ADR-028), venda concluída no fechamento |
 | Infraestrutura | Atendido em 30/11/2026: 4 tópicos novos oficiais, consumidores no `CONTRACTS.md`, nossas telas em `/logistica/`, Secrets e deploy pelo GitHub Actions. Falta: incluir as migrações novas (logística 009, transportadoras 006) no `aws-migrate-logistica.sh` |
-| Banco de Dados | A Infra vai aplicar o SQL do grupo de Banco (DR-BD-002) no kit. Testado: aplicado junto com o que existe, os nossos 20 testes de integração passam; no lugar do `01-init.sql`, os nossos serviços param (L20). Falta a Infra confirmar a ordem (usuários e schemas, SQL do Banco, nossas migrações) e o grupo de Banco registrar que o DDL dos nossos schemas são as nossas migrações |
+| Banco de Dados | O RDS foi zerado em 01/12/2026 e o banco passou ao grupo de Banco (BDSD). Falta aplicarem o nosso DDL (`docs/contratos/bdsd/logistica-transportadoras.sql`, testado) no `migrations/` deles, como os outros grupos pediram (L20) |
 | Fornecimento e Produtos | Atendido em 10/11/2026: listas confirmadas, origem do fornecimento em cidade e UF e `pesoUnitarioKg` no produto. Falta só avisar que já usamos RS256 |
 | Autenticação | Tipos de carga da transportadora no `empresa_cadastrada` (ADR-029); confirmar que o refresh mantém o contexto escolhido. O administrador do módulo já está resolvido pelo `platform_role` `PLATFORM_ADMIN` (ADR-026) |
 | Turma | Padrão único do erro: `codigo` (nós e Produtos) ou `code` (proposta da Autenticação) |
 | Teste e Qualidade | Rodada de QA de 30/11/2026: aprovação parcial, com dois defeitos (cancelamento simultâneo à abertura e peso de 0,001 kg), corrigidos no mesmo dia (ADR-030, ESP-LOG-001 1.9, ESP-TRP-001 1.5). Falta o QA repetir os dois cenários e rodar os testes de integração; e a revisão das ESPs (gate G1) |
-| UX/UI | Guia da tela de rastreamento (27/11/2026) aplicado pelo grupo em 29/11/2026: o `projeto-final` deles tem o mapa real com a rota pelas estradas e os links diretos da Vercel corrigidos |
+| UX/UI | Guia da tela de rastreamento (27/11/2026) aplicado pelo grupo em 29/11/2026. Falta incluir a nossa pasta `frontend/` em `projeto-final/public/logistica/`, porque o frontend da AWS agora é o contêiner deles (L21) |
 | Professor | P1 (posição simulada), P2 (escolha pelo comprador), P3 (tópicos novos), data da apresentação |
 
 ## 16. Referências
@@ -560,3 +562,4 @@ As especificações [ESP-LOG-001](especificacoes/ESP-LOG-001_Logistica.md) (20 r
 | 2.2 | 27/11/2026 | Deploy na AWS pelo GitHub Actions (seção 10): dois workflows, um por serviço, e as imagens conferidas com as variáveis da AWS; o que falta para o fluxo funcionar lá. Tela de rastreamento alinhada ao mockup do UX (UX-RAS-06 e UX-RAS-08): aviso de dados fictícios, protocolo da ocorrência e descrição de 1 a 500 caracteres (ESP-LOG-001 1.8) ([explicação 18](explicacoes/18-deploy-na-aws-e-rastreamento-do-ux.md)); 184 testes unitários |
 | 2.3 | 30/11/2026 | Dois defeitos da rodada de QA corrigidos: cancelamento simultâneo à abertura do frete (ADR-030, RN-38) e peso de 0,001 kg (3 casas decimais, migrações 009 e 006) ([explicação 19](explicacoes/19-defeitos-do-qa-cancelamento-e-peso.md)); ESP-LOG-001 1.9, ESP-TRP-001 1.5; 192 testes unitários e 20 de integração |
 | 2.4 | 30/11/2026 | Login na AWS: o token RS256 do Identity-Service vale qualquer que seja `JWT_ALGORITHM` (a AWS injeta `HS256`), com cada algoritmo conferido só com a sua chave (ADR-026 revisto, L18) ([explicação 20](explicacoes/20-token-do-identity-na-aws.md)); modelo do grupo de Banco de Dados registrado (L20); ESP-LOG-001 1.10, ESP-TRP-001 1.6; 197 testes unitários |
+| 2.5 | 03/12/2026 | RDS zerado e banco passado ao grupo de Banco de Dados: DDL dos nossos schemas no formato do BDSD, gerado das migrações e testado (PostgreSQL 17 limpo; 20 testes de integração com os schemas recriados a partir dele); frontend unificado da AWS (L20, L21; [explicação 21](explicacoes/21-banco-zerado-e-ddl-para-o-bdsd.md)); 200 testes unitários |
