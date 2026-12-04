@@ -50,7 +50,7 @@ from comum.erros import Problema, registrar_tratadores
 from comum.eventos import erros_do_payload, montar_envelope
 from comum.ferramentas.publicar_pedido_falso import montar_pedido
 from comum.geo import buscar_cidade, cidades
-from comum.kafka import iniciar_produtor, servidores
+from comum.kafka import conexao, iniciar_produtor
 from comum.logs import configurar_logs, correlacao
 from comum.web import instalar_middleware
 
@@ -105,7 +105,7 @@ async def reagir(produtor, mensagem) -> None:
 async def escutar(produtor) -> None:
     """Consome os eventos da logística. Se o Redpanda cair, tenta de novo."""
     while True:
-        consumidor = AIOKafkaConsumer(*TRANSICOES, bootstrap_servers=servidores(), group_id=SERVICO,
+        consumidor = AIOKafkaConsumer(*TRANSICOES, **conexao(), group_id=SERVICO,
                                       client_id=SERVICO, auto_offset_reset="latest", enable_auto_commit=True)
         try:
             await consumidor.start()

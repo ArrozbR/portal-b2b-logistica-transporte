@@ -35,7 +35,7 @@ from psycopg import AsyncConnection, sql
 
 from .db import BancoDeDados
 from .eventos import EventoInvalido, validar_envelope
-from .kafka import servidores
+from .kafka import conexao
 from .logs import correlation_id
 from .outbox import gravar_evento
 from .web import EVENTOS_CONSUMIDOS
@@ -62,7 +62,7 @@ class ConsumidorIdempotente:
     async def executar(self) -> None:
         consumidor = AIOKafkaConsumer(
             *self.tratadores.keys(),
-            bootstrap_servers=servidores(),
+            **conexao(),
             group_id=self.grupo,
             client_id=self.servico,
             enable_auto_commit=False,

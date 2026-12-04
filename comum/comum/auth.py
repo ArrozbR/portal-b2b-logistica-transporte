@@ -8,7 +8,8 @@ Cada algoritmo usa só a sua chave, nunca a do outro:
   chave pública do JWKS, que ninguém consegue falsificar sem a chave privada da
   Autenticação. É assinado com uma chave
   RSA privada, que só a Autenticação tem; a chave pública de cada `kid` vem do
-  JWKS (`AUTH_JWKS_URL`, normalmente `/.well-known/jwks.json` pelo gateway),
+  JWKS (`AUTH_JWKS_URL`, um ou mais endereços separados por vírgula, tentados em
+  ordem; o padrão é o gateway e, depois, o servidor da Autenticação),
   guardada em cache por 1 hora. Claims: `sub`, `iss` (`identity-service`),
   `aud` (`b2b-platform`), `exp`, `platform_role` (NONE, SUPPORT_AGENT,
   PLATFORM_ADMIN), `view_mode` (NONE, SINGLE, MACRO_GROUP), `tenant_id`,
@@ -66,7 +67,12 @@ ESCOPOS = {"BUYER": "comprador", "SUPPLIER": "fornecedor", "CARRIER": "transport
 ESCOPO_ADMIN_DA_EMPRESA = "TENANT_ADMIN"
 ADMIN_DA_PLATAFORMA = "PLATFORM_ADMIN"  # claim platform_role do Identity-Service
 PERMISSAO_ADMIN = "logistica:admin"     # alternativa, proposta nossa (D25)
-JWKS_PADRAO = "http://gateway:8080/.well-known/jwks.json"  # o endereço que a Autenticação indicou
+# Endereços do JWKS, tentados em ordem (AUTH_JWKS_URL aceita vários, separados por
+# vírgula). O primeiro é o que a Autenticação indicou para o kit (pelo gateway). Na
+# AWS ele responde 502, porque o Identity-Service não roda lá: roda no servidor do
+# grupo de Autenticação (o mesmo que o site do UX usa para o login), o segundo.
+JWKS_PADRAO = ("http://gateway:8080/.well-known/jwks.json,"
+               "https://identity.matheus-alves.dev/.well-known/jwks.json")
 EMISSOR_PADRAO = "identity-service"     # JWT_ISSUER do Identity-Service
 AUDIENCIA_PADRAO = "b2b-platform"       # JWT_AUDIENCE do Identity-Service
 
@@ -96,7 +102,10 @@ def _cliente_jwks(url: str) -> jwt.PyJWKClient:
     # Busca o JWKS uma vez e guarda por 1 hora. Um kid desconhecido (a
     # Autenticação trocou a chave) faz uma nova busca, no máximo a cada 5 s:
     # um token com kid inventado não faz o serviço buscar o JWKS sem parar.
-    return jwt.PyJWKClient(url, cache_jwk_set=True, lifespan=3600, timeout=5, cooldown_duration=5)
+    # O servidor da Autenticação recusa (403) o User-Agent padrão do Python
+    # ("Python-urllib"): o cliente se identifica pelo nome do serviço.
+    return jwt.PyJWKClient(url, cache_jwk_set=True, lifespan=3600, timeout=5, cooldown_duration=5,
+                           headers={"User-Agent": f"portal-b2b-{config.texto('SERVICE_NAME', 'logistica')}"})
 
 
 def _invalido(detalhe: str = "O token de acesso não é válido.") -> Problema:
@@ -112,13 +121,24 @@ def _chave(token: str, alg: str):
         raise _invalido()
     if not kid:
         raise _invalido("O token não informa a chave (kid) que o assinou.")
-    try:
-        return _cliente_jwks(config.texto("AUTH_JWKS_URL", JWKS_PADRAO)).get_signing_key(kid).key
-    except jwt.PyJWKClientConnectionError:
-        raise Problema(503, "AUTENTICACAO_INDISPONIVEL", "Autenticação indisponível",
-                       "Não foi possível obter as chaves do serviço de Autenticação. Tente de novo em instantes.")
-    except jwt.PyJWKClientError:
+    # Cada endereço da lista é tentado até um conhecer o kid. Fora do ar em todos:
+    # 503. Algum respondeu e nenhum conhece o kid: 401.
+    algum_respondeu = False
+    for url in enderecos_jwks():
+        try:
+            return _cliente_jwks(url).get_signing_key(kid).key
+        except jwt.PyJWKClientConnectionError:
+            continue
+        except jwt.PyJWKClientError:
+            algum_respondeu = True
+    if algum_respondeu:
         raise _invalido("A chave que assinou o token não é conhecida.")
+    raise Problema(503, "AUTENTICACAO_INDISPONIVEL", "Autenticação indisponível",
+                   "Não foi possível obter as chaves do serviço de Autenticação. Tente de novo em instantes.")
+
+
+def enderecos_jwks() -> list[str]:
+    return [u.strip() for u in config.texto("AUTH_JWKS_URL", JWKS_PADRAO).split(",") if u.strip()]
 
 
 def _algoritmo_do_token(token: str) -> str:

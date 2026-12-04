@@ -21,7 +21,7 @@ import uuid
 from aiokafka import AIOKafkaProducer
 
 from comum.eventos import erros_do_payload, montar_envelope
-from comum.kafka import servidores
+from comum.kafka import conexao
 
 
 def _local(texto: str) -> dict:
@@ -61,7 +61,7 @@ def montar_payload(args: argparse.Namespace) -> dict:
 
 
 async def publicar(envelope: dict, repetir: int) -> None:
-    produtor = AIOKafkaProducer(bootstrap_servers=servidores(), acks="all", enable_idempotence=True)
+    produtor = AIOKafkaProducer(**conexao(), acks="all", enable_idempotence=True)
     await produtor.start()
     try:
         corpo = json.dumps(envelope, ensure_ascii=False).encode("utf-8")

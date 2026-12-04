@@ -139,6 +139,48 @@ def test_jwks_fora_do_ar(monkeypatch):
     assert codigo(token_da_autenticacao()) == (503, "AUTENTICACAO_INDISPONIVEL")
 
 
+class JwksForaDoAr:
+    def get_signing_key(self, kid):
+        raise jwt.PyJWKClientConnectionError("502 Bad Gateway")
+
+
+class JwksSemOKid:
+    def get_signing_key(self, kid):
+        raise jwt.PyJWKClientError(f"kid desconhecido: {kid}")
+
+
+def jwks_por_endereco(monkeypatch, **por_url):
+    monkeypatch.setenv("AUTH_JWKS_URL", ", ".join(por_url))
+    monkeypatch.setattr(auth, "_cliente_jwks", lambda url: por_url[url])
+
+
+def test_padrao_tenta_o_gateway_e_depois_o_servidor_da_autenticacao(monkeypatch):
+    monkeypatch.delenv("AUTH_JWKS_URL", raising=False)
+    assert auth.enderecos_jwks() == ["http://gateway:8080/.well-known/jwks.json",
+                                     "https://identity.matheus-alves.dev/.well-known/jwks.json"]
+
+
+def test_primeiro_jwks_fora_do_ar_usa_o_segundo(monkeypatch):
+    # Como na AWS: o gateway responde 502 no JWKS, e o Identity-Service está no servidor dele.
+    jwks_por_endereco(monkeypatch, gateway=JwksForaDoAr(), identity=JwksFalso())
+    assert auth.decodificar(token_da_autenticacao()).perfil == "comprador"
+
+
+def test_primeiro_jwks_sem_o_kid_usa_o_segundo(monkeypatch):
+    jwks_por_endereco(monkeypatch, gateway=JwksSemOKid(), identity=JwksFalso())
+    assert auth.decodificar(token_da_autenticacao()).perfil == "comprador"
+
+
+def test_nenhum_jwks_conhece_o_kid_e_401(monkeypatch):
+    jwks_por_endereco(monkeypatch, gateway=JwksForaDoAr(), identity=JwksSemOKid())
+    assert codigo(token_da_autenticacao()) == (401, "TOKEN_INVALIDO")
+
+
+def test_todos_os_jwks_fora_do_ar_e_503(monkeypatch):
+    jwks_por_endereco(monkeypatch, gateway=JwksForaDoAr(), identity=JwksForaDoAr())
+    assert codigo(token_da_autenticacao()) == (503, "AUTENTICACAO_INDISPONIVEL")
+
+
 def test_formato_do_kit_com_hs256(monkeypatch):
     monkeypatch.setenv("JWT_ALGORITHM", "HS256")
     token = jwt.encode({"sub": "usr-1", "empresaId": "emp-1", "perfil": "fornecedor",

@@ -10,11 +10,11 @@ import json
 from aiokafka import AIOKafkaProducer
 
 from comum.eventos import montar_envelope
-from comum.kafka import servidores
+from comum.kafka import conexao
 
 
 async def publicar(envelope: dict) -> None:
-    produtor = AIOKafkaProducer(bootstrap_servers=servidores(), acks="all", enable_idempotence=True)
+    produtor = AIOKafkaProducer(**conexao(), acks="all", enable_idempotence=True)
     await produtor.start()
     try:
         await produtor.send_and_wait("pedido_atualizado", json.dumps(envelope).encode("utf-8"),
