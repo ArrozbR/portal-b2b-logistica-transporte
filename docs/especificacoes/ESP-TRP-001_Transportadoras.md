@@ -5,7 +5,7 @@
 | Campo | Valor |
 |---|---|
 | Identificador | ESP-TRP-001 |
-| Versão | 1.6 |
+| Versão | 1.7 |
 | Status | Em revisão (aguarda o gate G1 do grupo de Teste e Qualidade) |
 | Serviço / Bounded context | `transportadoras-service`: transportadoras homologadas, frota, cotação, escala e viagem simulada. Grupo 5 (Logística e Transporte) do Portal B2B Distribuído |
 | Autores (PO / Dev / QA) | Grupo 5 — Logística e Transporte (PO e Dev). Revisão de QA: grupo de Teste e Qualidade |
@@ -107,7 +107,7 @@ Telas ─► gateway ─REST /api/v1/transportadoras►│ transportadoras-servi
 | Instâncias | Duas cópias iguais (`transportadoras-1` na porta 8109 e `transportadoras-2` na 8119), com o mesmo banco. |
 | Estrutura de arquivos | `services/transportadoras-service/transportadoras/`: `__init__.py` (`SERVICO`, `SCHEMA`, `TOPICO_DLT`), `main.py`, `api.py`, `servico.py`, `cotacao.py` (motor de cotação, puro), `simulacao.py` (plano e passo da viagem, puros). DDL e seeds em `services/transportadoras-service/migracoes/NNN_*.sql`. |
 | Ponto de entrada | `uvicorn transportadoras.main:app --host 0.0.0.0 --port 8109`. O `lifespan` abre o pool e inicia três rotinas: consumidor, publicador da outbox e viagens (a cada 1 s). |
-| Configuração | As da ESP-LOG-001 (`DB_*`, `KAFKA_BOOTSTRAP_SERVERS`, `JWT_ALGORITHM`, `AUTH_JWKS_URL`, `JWT_SECRET_KEY`, `LOG_LEVEL`) e `RASTREIO_INTERVALO_SEGUNDOS` (30: o maior intervalo real entre dois passos da viagem, RN-26). |
+| Configuração | As da ESP-LOG-001 (`DB_*`, `KAFKA_*`, `JWT_ALGORITHM`, `AUTH_JWKS_URL`, `JWT_SECRET_KEY`, `LOG_LEVEL`) e `RASTREIO_INTERVALO_SEGUNDOS` (30: o maior intervalo real entre dois passos da viagem, RN-26). |
 | Formato de data/hora | Instante e Data. Na cotação digitada, `validaAte` sem fuso é lido no horário de Brasília, e só com a data (`AAAA-MM-DD`) vale até 23:59:59 desse dia em Brasília. |
 | Formato monetário | Valor monetário. |
 | Logs | JSON no stdout, como na ESP-LOG-001. Proibido `print()`. |
@@ -1245,6 +1245,7 @@ O CA-28 vem depois do CA-27 no RF-09 porque depende da escala. Os atributos inte
 
 | Versão | Data | Autor | Mudança |
 |---|---|---|---|
+| 1.7 | 2026-12-03 | Grupo 5 | A mesma mudança da ESP-LOG-001 1.11 (pacote `comum`): vários endereços de JWKS, tentados em ordem (L23), e conexão com o Redpanda com TLS e usuário/senha por `KAFKA_SECURITY_PROTOCOL` (L22). Sem mudança de rota, campo, código de erro ou evento. |
 | 1.6 | 2026-11-30 | Grupo 5 | Token: a mesma regra da ESP-LOG-001 1.10 (o pacote `comum` é compartilhado). O RS256 do Identity-Service vale qualquer que seja `JWT_ALGORITHM`, para o login funcionar na AWS, que injeta `HS256` por padrão (L18). |
 | 1.5 | 2026-11-30 | Grupo 5 | `peso_kg` da solicitação recebida com 3 casas decimais (migração 006), como o `pesoKg` que o grupo de Pedidos manda: 0,001 kg era arredondado para 0,00 (achado do QA). Cargas pequenas cotam pelo mesmo cálculo (RN-04), que tem preço mínimo. |
 | 1.4 | 2026-11-23 | Grupo 5 | Rota pelas estradas, a pedido do professor (D9; RN-25, CA-27 e CA-28 com os pontos e a parada novos). Passo da viagem medido na hora do módulo (D10; RN-26, CA-46): com 30 s reais fixos, o relógio em 3600× fazia o caminhão saltar 30 h de estrada. Ajuste do relógio adianta o próximo passo (RN-21). Do mockup do grupo de UX: `validaAte` só com a data e `data_entrega_desejada` na API-07 (RN-08, CA-45; migração 005). |

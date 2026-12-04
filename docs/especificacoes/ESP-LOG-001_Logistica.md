@@ -5,7 +5,7 @@
 | Campo | Valor |
 |---|---|
 | Identificador | ESP-LOG-001 |
-| Versão | 1.10 |
+| Versão | 1.11 |
 | Status | Em revisão (aguarda o gate G1 do grupo de Teste e Qualidade) |
 | Serviço / Bounded context | `logistica-service`: solicitação de frete, escolha do frete, entrega e rastreio. Grupo 5 (Logística e Transporte) do Portal B2B Distribuído |
 | Autores (PO / Dev / QA) | Grupo 5 — Logística e Transporte (PO e Dev). Revisão de QA: grupo de Teste e Qualidade |
@@ -112,7 +112,7 @@ Telas ─► gateway ─REST /api/v1/logistica──►│ logistica-service
 | Instâncias | Duas cópias iguais (`logistica-1` na porta 8108 e `logistica-2` na 8118), atrás do gateway, com o mesmo banco. Qualquer rotina pode rodar nas duas ao mesmo tempo sem efeito duplicado. |
 | Estrutura de arquivos | `services/logistica-service/logistica/`: `__init__.py` (constantes `SERVICO`, `SCHEMA`, `TOPICO_DLT`), `main.py` (montagem e rotinas), `api.py` (rotas), `servico.py` (regras com banco), `rastreio.py` (consumo do rastreio), `regras.py` (regras puras, sem banco nem Kafka). `notificacoes.py` e `documentos.py` existem e ficam fora desta versão (§3.2). DDL em `services/logistica-service/migracoes/NNN_*.sql`. |
 | Ponto de entrada | `uvicorn logistica.main:app --host 0.0.0.0 --port 8108`. O `lifespan` abre o pool e inicia três rotinas: consumidor, publicador da outbox e prazos (a cada 1 s). |
-| Configuração | `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD`, `DB_POOL_MAX` (5), `KAFKA_BOOTSTRAP_SERVERS`, `JWT_ALGORITHM` (`RS256`), `AUTH_JWKS_URL`, `JWT_SECRET_KEY` (só com `HS256`), `RODADA_COTACAO_SEGUNDOS` (10), `PRAZO_DECISAO_SEGUNDOS` (43200), `LOG_LEVEL` (`INFO`). |
+| Configuração | `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD`, `DB_POOL_MAX` (5), `KAFKA_BOOTSTRAP_SERVERS`, `KAFKA_SECURITY_PROTOCOL` (`PLAINTEXT`; na AWS pode ser `SASL_SSL`, com `KAFKA_SASL_MECHANISM`, `KAFKA_SASL_USERNAME`, `KAFKA_SASL_PASSWORD` e `KAFKA_SSL_CAFILE`), `JWT_ALGORITHM` (`RS256`), `AUTH_JWKS_URL` (um ou mais endereços separados por vírgula; padrão: o gateway e o servidor da Autenticação), `JWT_SECRET_KEY` (só com `HS256`), `RODADA_COTACAO_SEGUNDOS` (10), `PRAZO_DECISAO_SEGUNDOS` (43200), `LOG_LEVEL` (`INFO`). |
 | Formato de data/hora | Instante e Data (glossário). |
 | Formato monetário | Valor monetário (glossário). |
 | Logs | Uma linha JSON por registro no stdout, com `timestamp`, `level`, `service`, `correlationId` e `message`. Proibido `print()`. |
@@ -143,7 +143,7 @@ Comportamento das portas:
 - **Ordem de uma escrita.** Validar → alterar o estado → gravar o evento na outbox → commit. Se qualquer passo falhar, nada é gravado, nem o evento. Kafka fora do ar não impede a escrita: o evento espera na outbox.
 - **Consumo.** Grupo `logistica-service`, tópicos `pedido_criado`, `cotacao_recebida`, `pedido_atualizado` e `rastreio_atualizado`. O offset só é confirmado depois de a mensagem ser processada ou ir para a DLT (RN-30).
 - **Relógio.** Estado numa linha da tabela `logistica.relogio` (`base_real`, `base_virtual`, `fator`, `versao`). Só este serviço altera (API-12). Cada chamada de `agora` lê o banco (sem cache), para as duas cópias verem a mesma hora. Proibido `datetime.now()` em regra de negócio, exceto na rodada (RN-10).
-- **Autenticação.** Chaves públicas no JWKS de `AUTH_JWKS_URL`, guardadas por 1 hora. Um `kid` desconhecido faz nova busca, no máximo uma a cada 5 s.
+- **Autenticação.** Chaves públicas no JWKS de `AUTH_JWKS_URL`, guardadas por 1 hora. Um `kid` desconhecido faz nova busca, no máximo uma a cada 5 s. Com vários endereços, cada um é tentado em ordem até um conhecer o `kid`: o padrão é `http://gateway:8080/.well-known/jwks.json` e, depois, `https://identity.matheus-alves.dev/.well-known/jwks.json` (o servidor do grupo de Autenticação; na AWS, o JWKS do gateway responde 502, L23).
 
 ## 6. Modelo de domínio
 
@@ -306,7 +306,7 @@ ENTREGUE, CANCELADA e RECUSADA são finais. Rastreio de entrega encerrada é ign
 
 Toda rota, exceto as públicas, exige `Authorization: Bearer <token>`. Rotas públicas: `/health`, `/health/ready`, `/metrics`, `/docs` e `/openapi.json`.
 
-O token é o JWT RS256 do grupo de Autenticação (D25). O token RS256 é aceito qualquer que seja `JWT_ALGORITHM`: na AWS, a Infraestrutura injeta `HS256` por padrão (L18). O cabeçalho do token só escolhe o caminho; a chave e o algoritmo da conferência são os do caminho: RS256 só com a chave pública do JWKS, HS256 só com `JWT_SECRET_KEY` (nunca um com a chave do outro). Qualquer outro `alg` (inclusive `none`) → 401 `TOKEN_INVALIDO`. A chave pública vem do JWKS (`AUTH_JWKS_URL`), pelo `kid` do cabeçalho. Claims usados (os do Identity-Service, `TokenIssuer.cs`): `sub` (usuário), `iss`, `aud`, `exp`, `platform_role` (`NONE`, `SUPPORT_AGENT` ou `PLATFORM_ADMIN`), `view_mode` (`NONE`, `SINGLE` ou `MACRO_GROUP`), `tenant_id` (empresa), `active_scope` e `permissions`. `sub`, `exp`, `iss` e `aud` são obrigatórios; `iss` deve ser `JWT_ISSUER` (padrão `"identity-service"`) e `aud` deve ser `JWT_AUDIENCE` (padrão `"b2b-platform"`).
+O token é o JWT RS256 do grupo de Autenticação (D25). O token RS256 é aceito qualquer que seja `JWT_ALGORITHM`: na AWS, a Infraestrutura injeta `HS256` por padrão (L18). O cabeçalho do token só escolhe o caminho; a chave e o algoritmo da conferência são os do caminho: RS256 só com a chave pública do JWKS, HS256 só com `JWT_SECRET_KEY` (nunca um com a chave do outro). Qualquer outro `alg` (inclusive `none`) → 401 `TOKEN_INVALIDO`. A chave pública vem do JWKS (`AUTH_JWKS_URL`, endereços tentados em ordem), pelo `kid` do cabeçalho. Claims usados (os do Identity-Service, `TokenIssuer.cs`): `sub` (usuário), `iss`, `aud`, `exp`, `platform_role` (`NONE`, `SUPPORT_AGENT` ou `PLATFORM_ADMIN`), `view_mode` (`NONE`, `SINGLE` ou `MACRO_GROUP`), `tenant_id` (empresa), `active_scope` e `permissions`. `sub`, `exp`, `iss` e `aud` são obrigatórios; `iss` deve ser `JWT_ISSUER` (padrão `"identity-service"`) e `aud` deve ser `JWT_AUDIENCE` (padrão `"b2b-platform"`).
 
 | Token | Perfil no módulo |
 |---|---|
@@ -322,7 +322,7 @@ Verificação, nesta ordem (para no primeiro erro):
 
 1. Sem cabeçalho `Authorization: Bearer` → 401 `NAO_AUTENTICADO`.
 2. Cabeçalho do token ilegível ou sem `kid` → 401 `TOKEN_INVALIDO`.
-3. JWKS inacessível → 503 `AUTENTICACAO_INDISPONIVEL`. `kid` fora do JWKS → 401 `TOKEN_INVALIDO`.
+3. Todos os endereços de JWKS inacessíveis → 503 `AUTENTICACAO_INDISPONIVEL`. Algum respondeu e nenhum tem o `kid` → 401 `TOKEN_INVALIDO`.
 4. Assinatura inválida, algoritmo diferente do configurado, sem `sub`, `exp`, `iss` ou `aud`, ou `iss` ou `aud` diferentes dos configurados → 401 `TOKEN_INVALIDO`. Expirado (com assinatura válida) → 401 `TOKEN_EXPIRADO`.
 5. Tradução do perfil, na ordem da tabela acima (o administrador da plataforma vem antes da falta de contexto).
 6. Perfil fora dos permitidos da rota → 403 `PERFIL_NAO_PERMITIDO`.
@@ -2120,6 +2120,7 @@ Q-03, Q-04, Q-05 e Q-11 têm decisão tomada e implementada; o que falta é a co
 
 | Versão | Data | Autor | Mudança |
 |---|---|---|---|
+| 1.11 | 2026-12-03 | Grupo 5 | Configuração, §6 e §7.1 (caso 3): `AUTH_JWKS_URL` aceita vários endereços, tentados em ordem; o padrão inclui o servidor do grupo de Autenticação, porque na AWS o JWKS do gateway responde 502 (L23). Conexão com o Redpanda por `KAFKA_SECURITY_PROTOCOL` (TLS e usuário/senha, como a Infra preparou na AWS, L22). Sem mudança de rota, campo, código de erro ou evento. |
 | 1.10 | 2026-11-30 | Grupo 5 | Token (§6): o RS256 do Identity-Service é aceito qualquer que seja `JWT_ALGORITHM`. Na AWS, a Infraestrutura injeta `HS256` por padrão, e o token real era recusado com 401 (L18). O HS256 continua aceito só com `JWT_ALGORITHM=HS256`; cada algoritmo é conferido só com a sua chave. CA-20 ganha três casos. |
 | 1.9 | 2026-11-30 | Grupo 5 | Dois defeitos achados pelo QA. (1) Cancelamento ao mesmo tempo que a abertura do frete deixava o pedido cancelado com a solicitação ABERTA: agora cada evento trava o pedido antes de ler ou gravar (RN-38, nova; RN-06; CA-92). (2) `pesoKg` 0.001 era arredondado para 0,00 pelo banco e recusado: `peso_kg` passa a ter 3 casas decimais, como o contrato do grupo de Pedidos (migração 009), e um peso com mais de 3 casas vai para a DLT na primeira tentativa (RN-01, CA-93). |
 | 1.8 | 2026-11-27 | Grupo 5 | Descrição da ocorrência (API-15) de 1 a 500 caracteres, e não mais de 5 a 500, como no mockup publicado do grupo de UX (UX-RAS-08). Os espaços das pontas continuam saindo antes de contar: só espaços → 422 (RN-33, CA-79). |
