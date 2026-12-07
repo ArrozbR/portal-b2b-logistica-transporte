@@ -22,6 +22,7 @@ telas usarem o fluxo real com o falso ou com o serviço de verdade:
     POST /api/v1/auth/switch-context  escolhe empresa e escopo → token com tenant_id e active_scope
     POST /api/v1/auth/refresh         troca o refresh_token por um token novo (mesmo contexto)
     POST /api/v1/auth/logout          204
+    GET  /api/v1/auth/me              os claims do token (a tela do UX usa ao recarregar a página)
 
 Senha de todos os usuários de demonstração: `demo`. O token do login real vale
 15 min (`TOKEN_MINUTOS`), como no Identity-Service; a tela renova sozinha.
@@ -200,6 +201,15 @@ def _erro_auth(status: int, codigo: str, detalhe: str) -> Problema:
     return Problema(status, codigo, "Falha na autenticação", detalhe)
 
 
+def _claims_do_token(authorization: str | None) -> dict:
+    token = (authorization or "").removeprefix("Bearer ").strip()
+    try:
+        return jwt.decode(token, _CHAVE_PRIVADA.public_key(), algorithms=["RS256"],
+                          audience=config.texto("JWT_AUDIENCE", AUDIENCIA_PADRAO))
+    except jwt.InvalidTokenError:
+        raise _erro_auth(401, "ERR-AUTH-002", "Envie o token do login no cabeçalho Authorization.")
+
+
 class PedidoDeLoginReal(BaseModel):
     email: str
     password: str
@@ -230,12 +240,7 @@ async def login_real(pedido: PedidoDeLoginReal):
 
 @app.post("/api/v1/auth/switch-context", summary="Escolhe empresa e escopo (mesmo formato do Identity-Service)")
 async def trocar_contexto(pedido: TrocaDeContexto, authorization: str | None = Header(None)):
-    token = (authorization or "").removeprefix("Bearer ").strip()
-    try:
-        claims = jwt.decode(token, _CHAVE_PRIVADA.public_key(), algorithms=["RS256"],
-                            audience=config.texto("JWT_AUDIENCE", AUDIENCIA_PADRAO))
-    except jwt.InvalidTokenError:
-        raise _erro_auth(401, "ERR-AUTH-002", "Envie o token do login no cabeçalho Authorization.")
+    claims = _claims_do_token(authorization)
     usuario = _usuario_por("id", claims["sub"])
     if usuario is None or pedido.view_mode != "SINGLE" or pedido.target_tenant_id != usuario["empresaId"] \
             or pedido.target_scope != _escopo(usuario):
@@ -260,6 +265,20 @@ async def renovar(pedido: Renovacao):
              if sessao["perfil"] else _token_sem_contexto(usuario))
     return {"access_token": token, "token_type": "Bearer", "expires_in": _minutos() * 60,
             "refresh_token": _nova_sessao(usuario, sessao["perfil"]), "refresh_expires_in": 604800}
+
+
+@app.get("/api/v1/auth/me", summary="Claims do token (mesmo formato do Identity-Service)")
+async def eu(response: Response, authorization: str | None = Header(None)):
+    # Como o MeEndpoint.cs do Identity-Service: só projeta os claims do token, sem cache.
+    claims = _claims_do_token(authorization)
+    response.headers["Cache-Control"] = "no-store"
+    response.headers["Pragma"] = "no-cache"
+    return {"sub": claims["sub"], "platform_role": claims.get("platform_role", "NONE"),
+            "view_mode": claims.get("view_mode", "NONE"), "group_id": claims.get("group_id"),
+            "tenant_id": claims.get("tenant_id"), "allowed_tenants": claims.get("allowed_tenants", []),
+            "active_scope": claims.get("active_scope"), "roles": claims.get("roles", []),
+            "permissions": claims.get("permissions", []), "act": None, "jti": claims.get("jti"),
+            "iat": claims.get("iat"), "exp": claims.get("exp")}
 
 
 @app.post("/api/v1/auth/logout", status_code=204, summary="Encerra a sessão")

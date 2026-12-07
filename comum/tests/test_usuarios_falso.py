@@ -77,3 +77,22 @@ def test_troca_para_empresa_ou_escopo_que_o_usuario_nao_tem(cliente):
                   {"view_mode": "SINGLE", "target_scope": "BUYER", "target_tenant_id": "emp-outra"}):
         r = cliente.post("/api/v1/auth/switch-context", headers={"Authorization": f"Bearer {token}"}, json=corpo)
         assert r.status_code == 403
+
+
+def test_me_devolve_os_claims_do_token_como_o_identity(cliente):
+    # A tela do UX chama GET /api/v1/auth/me ao recarregar a página (MeEndpoint.cs do Identity-Service).
+    login = entrar(cliente, "comprador@demo.grupo5").json()
+    antes = cliente.get("/api/v1/auth/me", headers={"Authorization": f"Bearer {login['access_token']}"})
+    assert antes.status_code == 200 and antes.headers["cache-control"] == "no-store"
+    assert antes.json()["view_mode"] == "NONE" and antes.json()["tenant_id"] is None
+
+    troca = cliente.post("/api/v1/auth/switch-context", headers={"Authorization": f"Bearer {login['access_token']}"},
+                         json={"view_mode": "SINGLE", "target_scope": "BUYER", "target_tenant_id": "emp-comprador-1"})
+    eu = cliente.get("/api/v1/auth/me", headers={"Authorization": f"Bearer {troca.json()['access_token']}"}).json()
+    assert eu["sub"] == "usr-comprador-1" and eu["tenant_id"] == "emp-comprador-1"
+    assert eu["active_scope"] == "BUYER" and eu["view_mode"] == "SINGLE" and eu["platform_role"] == "NONE"
+
+
+def test_me_sem_token_valido_e_401(cliente):
+    assert cliente.get("/api/v1/auth/me").status_code == 401
+    assert cliente.get("/api/v1/auth/me", headers={"Authorization": "Bearer abc"}).status_code == 401
