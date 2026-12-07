@@ -66,14 +66,16 @@ Verificacao = Callable[[], Awaitable[None]]
 
 
 def rotas_de_saude(servico: str, verificacoes: dict[str, Verificacao]) -> APIRouter:
-    """Cria /health, /health/ready e /metrics.
+    """Cria /health (e /health/live, o mesmo), /health/ready e /metrics.
 
     `verificacoes` mapeia um nome ("banco", "kafka") para uma função que
-    levanta exceção se a dependência não responder.
+    levanta exceção se a dependência não responder. O /health/live é pedido
+    pelo guia de deploy da Infra (`docs/GUIA-DEPLOY-GRUPOS.md` do kit).
     """
     rotas = APIRouter(tags=["saúde"])
 
     @rotas.get("/health")
+    @rotas.get("/health/live")
     async def health():
         return {"status": "UP", "service": servico, "timestamp": agora_iso()}
 

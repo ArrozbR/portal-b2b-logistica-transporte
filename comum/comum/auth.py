@@ -9,7 +9,8 @@ Cada algoritmo usa só a sua chave, nunca a do outro:
   Autenticação. É assinado com uma chave
   RSA privada, que só a Autenticação tem; a chave pública de cada `kid` vem do
   JWKS (`AUTH_JWKS_URL`, um ou mais endereços separados por vírgula, tentados em
-  ordem; o padrão é o gateway e, depois, o servidor da Autenticação),
+  ordem; sem ela, o `JWT_JWKS_URL` (ou `JWKS_URL`) que a Infra injeta na AWS, o
+  gateway e, depois, o servidor da Autenticação),
   guardada em cache por 1 hora. Claims: `sub`, `iss` (`identity-service`),
   `aud` (`b2b-platform`), `exp`, `platform_role` (NONE, SUPPORT_AGENT,
   PLATFORM_ADMIN), `view_mode` (NONE, SINGLE, MACRO_GROUP), `tenant_id`,
@@ -138,7 +139,16 @@ def _chave(token: str, alg: str):
 
 
 def enderecos_jwks() -> list[str]:
-    return [u.strip() for u in config.texto("AUTH_JWKS_URL", JWKS_PADRAO).split(",") if u.strip()]
+    """AUTH_JWKS_URL, se definida, é a lista inteira. Senão, o JWKS que a Infra injeta na
+    AWS (JWT_JWKS_URL ou JWKS_URL: o usuarios-service de lá, desde 07/12) e depois o padrão."""
+    lista = config.texto("AUTH_JWKS_URL", "")
+    if not lista.strip():
+        lista = ",".join([config.texto("JWT_JWKS_URL", ""), config.texto("JWKS_URL", ""), JWKS_PADRAO])
+    enderecos: list[str] = []
+    for url in (u.strip() for u in lista.split(",")):
+        if url and url not in enderecos:
+            enderecos.append(url)
+    return enderecos
 
 
 def _algoritmo_do_token(token: str) -> str:

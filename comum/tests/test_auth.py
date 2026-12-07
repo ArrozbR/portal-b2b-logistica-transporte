@@ -154,10 +154,32 @@ def jwks_por_endereco(monkeypatch, **por_url):
     monkeypatch.setattr(auth, "_cliente_jwks", lambda url: por_url[url])
 
 
+def sem_variaveis_de_jwks(monkeypatch):
+    for nome in ("AUTH_JWKS_URL", "JWT_JWKS_URL", "JWKS_URL"):
+        monkeypatch.delenv(nome, raising=False)
+
+
 def test_padrao_tenta_o_gateway_e_depois_o_servidor_da_autenticacao(monkeypatch):
-    monkeypatch.delenv("AUTH_JWKS_URL", raising=False)
+    sem_variaveis_de_jwks(monkeypatch)
     assert auth.enderecos_jwks() == ["http://gateway:8080/.well-known/jwks.json",
                                      "https://identity.matheus-alves.dev/.well-known/jwks.json"]
+
+
+def test_jwks_injetado_pela_infra_vem_primeiro(monkeypatch):
+    # Na AWS, desde 07/12: JWT_JWKS_URL e JWKS_URL apontam para o usuarios-service de lá.
+    sem_variaveis_de_jwks(monkeypatch)
+    aws = "http://usuarios-service:8101/.well-known/jwks.json"
+    monkeypatch.setenv("JWT_JWKS_URL", aws)
+    monkeypatch.setenv("JWKS_URL", aws)
+    assert auth.enderecos_jwks() == [aws, "http://gateway:8080/.well-known/jwks.json",
+                                     "https://identity.matheus-alves.dev/.well-known/jwks.json"]
+
+
+def test_auth_jwks_url_manda_sozinha(monkeypatch):
+    sem_variaveis_de_jwks(monkeypatch)
+    monkeypatch.setenv("JWT_JWKS_URL", "http://usuarios-service:8101/.well-known/jwks.json")
+    monkeypatch.setenv("AUTH_JWKS_URL", "http://usuarios-falso:8101/.well-known/jwks.json")
+    assert auth.enderecos_jwks() == ["http://usuarios-falso:8101/.well-known/jwks.json"]
 
 
 def test_primeiro_jwks_fora_do_ar_usa_o_segundo(monkeypatch):
