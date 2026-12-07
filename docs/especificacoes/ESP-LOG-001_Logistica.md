@@ -5,7 +5,7 @@
 | Campo | Valor |
 |---|---|
 | Identificador | ESP-LOG-001 |
-| Versão | 1.12 |
+| Versão | 1.13 |
 | Status | Em revisão (aguarda o gate G1 do grupo de Teste e Qualidade) |
 | Serviço / Bounded context | `logistica-service`: solicitação de frete, escolha do frete, entrega e rastreio. Grupo 5 (Logística e Transporte) do Portal B2B Distribuído |
 | Autores (PO / Dev / QA) | Grupo 5 — Logística e Transporte (PO e Dev). Revisão de QA: grupo de Teste e Qualidade |
@@ -112,7 +112,7 @@ Telas ─► gateway ─REST /api/v1/logistica──►│ logistica-service
 | Instâncias | Duas cópias iguais (`logistica-1` na porta 8108 e `logistica-2` na 8118), atrás do gateway, com o mesmo banco. Qualquer rotina pode rodar nas duas ao mesmo tempo sem efeito duplicado. |
 | Estrutura de arquivos | `services/logistica-service/logistica/`: `__init__.py` (constantes `SERVICO`, `SCHEMA`, `TOPICO_DLT`), `main.py` (montagem e rotinas), `api.py` (rotas), `servico.py` (regras com banco), `rastreio.py` (consumo do rastreio), `regras.py` (regras puras, sem banco nem Kafka), `pedidos.py` (pedido que nasce sem comprador, RF-20), `notificacoes.py` (notificações no portal, RF-17) e `documentos.py` (documentos demonstrativos em PDF, RF-19). DDL em `services/logistica-service/migracoes/NNN_*.sql`. |
 | Ponto de entrada | `uvicorn logistica.main:app --host 0.0.0.0 --port 8108`. O `lifespan` abre o pool e inicia três rotinas: consumidor, publicador da outbox e prazos (a cada 1 s). |
-| Configuração | `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD`, `DB_POOL_MAX` (5), `KAFKA_BOOTSTRAP_SERVERS`, `KAFKA_SECURITY_PROTOCOL` (`PLAINTEXT`; na AWS pode ser `SASL_SSL`, com `KAFKA_SASL_MECHANISM`, `KAFKA_SASL_USERNAME`, `KAFKA_SASL_PASSWORD` e `KAFKA_SSL_CAFILE`), `JWT_ALGORITHM` (`RS256`), `AUTH_JWKS_URL` (um ou mais endereços separados por vírgula; sem ela, o `JWT_JWKS_URL` ou o `JWKS_URL` que a Infra injeta na AWS, depois o gateway e o servidor da Autenticação), `JWT_ISSUER` (`identity-service`), `JWT_AUDIENCE` (`b2b-platform`), `JWT_SECRET_KEY` (só com `HS256`), `RODADA_COTACAO_SEGUNDOS` (10), `PRAZO_DECISAO_SEGUNDOS` (43200), `LOG_LEVEL` (`INFO`). |
+| Configuração | `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD`, `DB_POOL_MAX` (5), `KAFKA_BOOTSTRAP_SERVERS`, `KAFKA_SECURITY_PROTOCOL` (`PLAINTEXT`; na AWS pode ser `SASL_SSL`, com `KAFKA_SASL_MECHANISM`, `KAFKA_SASL_USERNAME`, `KAFKA_SASL_PASSWORD` e `KAFKA_SSL_CAFILE`), `JWT_ALGORITHM` (`RS256`), `AUTH_JWKS_URL` (um ou mais endereços separados por vírgula; sem ela, o `JWT_JWKS_URL` ou o `JWKS_URL` que a Infra injeta na AWS, depois o gateway e o servidor da Autenticação), `JWT_ISSUER` (`identity-service`), `JWT_AUDIENCE` (`b2b-platform`), `JWT_TOLERANCIA_SEGUNDOS` (60), `JWT_SECRET_KEY` (só com `HS256`), `RODADA_COTACAO_SEGUNDOS` (10), `PRAZO_DECISAO_SEGUNDOS` (43200), `LOG_LEVEL` (`INFO`). |
 | Formato de data/hora | Instante e Data (glossário). |
 | Formato monetário | Valor monetário (glossário). |
 | Logs | Uma linha JSON por registro no stdout, com `timestamp`, `level`, `service`, `correlationId` e `message`. Proibido `print()`. |
@@ -323,7 +323,7 @@ Verificação, nesta ordem (para no primeiro erro):
 1. Sem cabeçalho `Authorization: Bearer` → 401 `NAO_AUTENTICADO`.
 2. Cabeçalho do token ilegível ou sem `kid` → 401 `TOKEN_INVALIDO`.
 3. Todos os endereços de JWKS inacessíveis → 503 `AUTENTICACAO_INDISPONIVEL`. Algum respondeu e nenhum tem o `kid` → 401 `TOKEN_INVALIDO`.
-4. Assinatura inválida, algoritmo diferente do configurado, sem `sub`, `exp`, `iss` ou `aud`, ou `iss` ou `aud` diferentes dos configurados → 401 `TOKEN_INVALIDO`. Expirado (com assinatura válida) → 401 `TOKEN_EXPIRADO`.
+4. Assinatura inválida, algoritmo diferente do configurado, sem `sub`, `exp`, `iss` ou `aud`, ou `iss` ou `aud` diferentes dos configurados, ou `iat` mais de `JWT_TOLERANCIA_SEGUNDOS` (60) no futuro → 401 `TOKEN_INVALIDO`. Expirado há mais de `JWT_TOLERANCIA_SEGUNDOS` (com assinatura válida) → 401 `TOKEN_EXPIRADO`. A tolerância cobre a diferença entre o relógio do Identity e o do serviço (RN-39).
 5. Tradução do perfil, na ordem da tabela acima (o administrador da plataforma vem antes da falta de contexto).
 6. Perfil fora dos permitidos da rota → 403 `PERFIL_NAO_PERMITIDO`.
 
@@ -1115,8 +1115,10 @@ Cenário: Autenticação e perfil
 
 # CA-20
 Cenário: Casos do token (verificados também por teste unitário)
-  Quando o token RS256 tem assinatura válida e exp no passado
+  Quando o token RS256 tem assinatura válida e exp 70 segundos no passado
   Então a resposta é 401 com codigo "TOKEN_EXPIRADO"
+  Quando o token RS256 tem assinatura válida e iat 5 segundos no futuro
+  Então o token é aceito (RN-39)
   Quando o token não tem tenant_id
   Então a resposta é 401 com codigo "TOKEN_INVALIDO"
   Quando o token tem active_scope "GUEST" e permissions []
@@ -1887,6 +1889,7 @@ Cenário: Nenhuma transportadora com frota, abre a rodada seguinte
 | RN-36 | Nova rodada (D27): o frete indisponível não encerra o pedido, porque o grupo de Pedidos não o cancela (a venda já foi concluída e o estoque já teve baixa; ESP-PED-001, RN-22 e D-05). Na mesma transação do `frete_indisponivel` (RN-11 ou RN-24), o serviço abre outra solicitação para o mesmo pedido, com `rodada` + 1 e a mesma carga (produto, valor, comprador, fornecedor, tipo, peso, origem, destino e `dataEntregaDesejada`). Tudo o mais recomeça como no RF-01: `id` novo, `aberta_em` = agora, coleta, prazo de 12 h, rodada de 10 s, status `ABERTA` e `solicitacao_frete_criada` com o `correlationId` do pedido e `rodada`. As entregas da nova rodada começam na `tentativa` 1. Não há limite de rodadas: sem cotação, cada rodada dura no mínimo os 10 s reais e as 12 h do módulo. O cancelamento (RN-20) age sobre a rodada mais recente. As notificações `SEM_COTACAO`, `FRETE_INDISPONIVEL` dizem que uma nova cotação foi aberta, e não que o pedido será cancelado. | S-2 sem cotação: no fim do prazo, S-2 fica `INDISPONIVEL` e a rodada 2 abre `ABERTA`. CA-87, CA-88. |
 | RN-34 | Documentos (API-16): PDF gerado na hora com os dados atuais da entrega (API-09), em qualquer status, inclusive `CANCELADA` e `ENTREGUE`. Todo documento tem, no cabeçalho, "Portal B2B - <título>", "Nº <número>" e "Emitido em <hora do módulo, horário de Brasília> (hora do módulo)", e a marca d'água "DOCUMENTO DEMONSTRATIVO - SEM VALOR FISCAL". Títulos: `cte` "CT-e - Conhecimento de Transporte Eletrônico"; `romaneio` "Romaneio de carga"; `nota-fiscal` "Nota fiscal de venda"; `comprovante-coleta` "Comprovante de coleta". Número = `int(sha1("<tipo>:<id da entrega>") em hexadecimal, 8 primeiros dígitos) mod 1000000`, com 6 dígitos (zeros à esquerda): o mesmo documento tem sempre o mesmo número. Campos ainda vazios aparecem como "a definir" (placa, motorista) ou "-". `comprovante-coleta` só existe com `coletada_em` preenchido; antes → 409 `DOCUMENTO_INDISPONIVEL`. | E-1: cte 154995, romaneio 154205, nota-fiscal 448765, comprovante-coleta 600897. CA-80, CA-81. |
 | RN-38 | Um pedido de cada vez: o `pedido_criado`, o `pedido_atualizado` (fechamento ou cancelamento) e o `rastreio_atualizado` de um mesmo pedido chegam por tópicos diferentes e podem ser tratados ao mesmo tempo pelas duas cópias. Cada um trava o pedido (trava consultiva do Postgres, `pg_advisory_xact_lock` sobre `"pedido:<pedidoId>"`, presa à transação) antes de ler ou gravar qualquer linha do pedido; o outro espera o commit. A rotina de prazos, que já travou a solicitação ao escolhê-la, só tenta a trava (`pg_try_advisory_xact_lock`): se o pedido estiver ocupado, deixa a solicitação para o segundo seguinte. Resultado: abertura e cancelamento simultâneos nunca deixam o pedido cancelado com frete aberto, e o cancelamento sempre vê a rodada nova aberta pelo frete indisponível (RN-36). | Abertura e cancelamento do mesmo pedido publicados juntos → solicitação `CANCELADA`, ou nenhuma solicitação e o cancelamento registrado. CA-92. |
+| RN-39 | O relógio do Identity e o do serviço podem diferir: `iat` até `JWT_TOLERANCIA_SEGUNDOS` (60) no futuro e `exp` até 60 s no passado são aceitos. Sem a tolerância, o token usado logo depois do login era recusado quando o relógio do serviço estava atrás (07/12/2026, teste com o Identity real). Essa regra usa a hora real da máquina, não o relógio do módulo: é um tempo técnico, como a rodada de 10 s. |
 
 ## 10. Catálogo de erros
 
@@ -1911,7 +1914,7 @@ Formato único (RFC 7807), com `Content-Type: application/problem+json`:
 |---|---|---|
 | `NAO_AUTENTICADO` | 401 | Sem `Authorization: Bearer` (§7.1, passo 1). |
 | `TOKEN_INVALIDO` | 401 | Token ilegível, sem `kid`, `kid` desconhecido, assinatura ou algoritmo inválido, sem `sub` ou `exp`, `iss` ou `aud` ausentes ou diferentes dos configurados (§7.1). |
-| `TOKEN_EXPIRADO` | 401 | `exp` no passado, com assinatura válida. |
+| `TOKEN_EXPIRADO` | 401 | `exp` mais de `JWT_TOLERANCIA_SEGUNDOS` (60) no passado, com assinatura válida. |
 | `AUTENTICACAO_INDISPONIVEL` | 503 | JWKS inacessível. |
 | `PERFIL_NAO_PERMITIDO` | 403 | Perfil fora dos permitidos da rota, ou `TENANT_ADMIN` sem ser administrador da plataforma. |
 | `CONTEXTO_NAO_SELECIONADO` | 403 | Token sem empresa ou sem escopo ativo (`view_mode` `NONE` ou `MACRO_GROUP`), de quem não é administrador da plataforma. |
@@ -2121,6 +2124,7 @@ Q-03, Q-04, Q-05 e Q-11 têm decisão tomada e implementada; o que falta é a co
 
 | Versão | Data | Autor | Mudança |
 |---|---|---|---|
+| 1.13 | 2026-12-07 | Grupo 5 | Teste com o token real do Identity-Service: tolerância de relógio de 60 s em `iat` e `exp` (`JWT_TOLERANCIA_SEGUNDOS`; §6, §7.1 caso 4, §10, CA-20, RN-39). Sem ela, o token usado logo depois do login era recusado (o relógio do Docker estava 4 s atrás do Identity). |
 | 1.12 | 2026-12-07 | Grupo 5 | Rodada de QA de 04/12 (BUG-LOG-001 e BUG-LOG-003). §5: as dependências passam a ter versões exatas (`comum/versoes-fixas.txt`). Sem isso, um build limpo instalou fastapi 0.165.1 com opentelemetry-api 1.46.0, e toda rota respondia 500. A estrutura de arquivos lista `pedidos.py`, `notificacoes.py` e `documentos.py`, que estão no escopo (§3.1), e o `fpdf2` aponta para o §3.1. Configuração e §6: sem `AUTH_JWKS_URL`, o `JWT_JWKS_URL` (ou `JWKS_URL`) que a Infra passou a injetar na AWS é tentado primeiro. `GET /health/live`, igual ao `/health`, pedido pelo guia de deploy da Infra (API-01, CA-60). Sem mudança de campo, código de erro ou evento. |
 | 1.11 | 2026-12-03 | Grupo 5 | Configuração, §6 e §7.1 (caso 3): `AUTH_JWKS_URL` aceita vários endereços, tentados em ordem; o padrão inclui o servidor do grupo de Autenticação, porque na AWS o JWKS do gateway responde 502 (L23). Conexão com o Redpanda por `KAFKA_SECURITY_PROTOCOL` (TLS e usuário/senha, como a Infra preparou na AWS, L22). Sem mudança de rota, campo, código de erro ou evento. |
 | 1.10 | 2026-11-30 | Grupo 5 | Token (§6): o RS256 do Identity-Service é aceito qualquer que seja `JWT_ALGORITHM`. Na AWS, a Infraestrutura injeta `HS256` por padrão, e o token real era recusado com 401 (L18). O HS256 continua aceito só com `JWT_ALGORITHM=HS256`; cada algoritmo é conferido só com a sua chave. CA-20 ganha três casos. |
