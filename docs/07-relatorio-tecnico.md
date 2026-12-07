@@ -193,14 +193,16 @@ As imagens sobem só com as variáveis que a AWS injeta (`DB_*`, `KAFKA_BOOTSTRA
 
 **Dois riscos resolvidos em 03/12/2026 (L22, L23):** (1) a Infra preparou o Redpanda da AWS para TLS e usuário/senha (SASL_SSL, SCRAM-SHA-256) e passa `KAFKA_SECURITY_PROTOCOL`, `KAFKA_SASL_*` e `KAFKA_SSL_CAFILE` a todos os serviços; o nosso código só abria conexão sem TLS e perderia o Kafka quando ela ligasse. Agora `comum/comum/kafka.py` lê essas variáveis (sem elas, nada muda), testado contra um Redpanda com TLS e SCRAM. (2) O Identity-Service não roda na AWS (o JWKS do gateway responde 502), e sim no servidor do grupo de Autenticação, que o site do UX usa para o login. Agora `AUTH_JWKS_URL` aceita vários endereços, e o padrão tenta o gateway e depois `https://identity.matheus-alves.dev/.well-known/jwks.json` (com `User-Agent` próprio, porque o servidor recusa o do Python). Conferido com o JWKS real: a chave do `kid` publicado é encontrada, e um token com assinatura falsa continua 401.
 
+**Situação em 07/12/2026 (L24, L25).** A conta da AWS foi suspensa em 06/12 e voltou em 07/12. O Identity-Service passou a rodar lá, e a AWS injeta `JWT_JWKS_URL`, que o serviço agora tenta primeiro (L24). O grupo de Banco de Dados não aplicou o nosso DDL: reescreveu-o (BDSD `010_logistica_transportadoras.sql`) com solicitação, cotação e transportadora no `public`, em UUID, e só tabelas de detalhe nos nossos schemas. O nosso código não usa essas tabelas, então, na AWS, as rotas que usam o banco continuam falhando. Adaptar depende de decisão do grupo (L25). A demonstração completa continua no ambiente local. A rodada de QA de 04/12 aprovou a lógica (213 unitários, 20 de integração e 9 testes do QA) e achou um defeito de build: sem versão exata, um build limpo instalou fastapi 0.165.1 com opentelemetry-api 1.46.0, e toda rota respondia 500 (BUG-LOG-001). As versões exatas agora ficam em `comum/versoes-fixas.txt`, usadas pelos Dockerfiles e pela `.venv` (ADR-031).
+
 ## 11. Testes e validação
 
 ### 11.1 Testes automatizados
 
 | Tipo | Onde | Quantidade | Resultado |
 |---|---|---|---|
-| Unitários (regras puras: escolha, selos, motor de cotação, simulação, relógio, geografia, contratos, PDFs, token, retentativas e DLT, pedido de teste, pedido de leilão) | `comum/tests`, `services/*/tests` | 142 | Todos passam |
-| Integração (contra Redpanda e PostgreSQL de verdade, conferindo banco e tópicos) | `testes_integracao/` | 9 | Todos passam, com o token RS256 (≈ 3 min) |
+| Unitários (regras puras: escolha, selos, motor de cotação, simulação, relógio, geografia, contratos, PDFs, token, retentativas e DLT, pedido de teste, pedido de leilão, versões fixas das dependências) | `comum/tests`, `services/*/tests` | 221 | Todos passam |
+| Integração (contra Redpanda e PostgreSQL de verdade, conferindo banco e tópicos) | `testes_integracao/` | 20 | Todos passam, com o token RS256 (≈ 2,5 min) |
 | Carga (k6) | `testes_carga/leitura.js`, `testes_carga/escrita.js` | 2 cenários | Passaram (seção 11.3) |
 
 ```bash
@@ -236,7 +238,7 @@ Critério do kit (guia, seção 10.2): p95 de leitura ≤ 500 ms com 200 requisi
 
 Passou, **com pouca folga**. O limite vem do pool de 5 conexões por cópia (10 no total), que é regra do kit. A carga real da tela é bem menor: 200 telas abertas consultando a cada 5 s dão 40 requisições por segundo, 20 vezes menos que o teste.
 
-**Escrita.** Critério do kit: p95 de escrita ≤ 1000 ms. O cenário (`testes_carga/escrita.js`) faz o fluxo inteiro, 10 pedidos novos por segundo durante 60 s: o admin cria o pedido de teste (o `pedidos-falso` publica `pedido_criado`), o teste espera as cotações, o comprador escolhe a mais barata, o teste espera a transportadora escalar o caminhão e, no fim, cancela o pedido para liberar a frota.
+**Escrita.** Critério do kit: p95 de escrita ≤ 1000 ms. O script é mais rígido: 500 ms para criar o pedido e para escolher o frete, e 20 s do pedido às cotações. O cenário (`testes_carga/escrita.js`) faz o fluxo inteiro, 10 pedidos novos por segundo durante 60 s: o admin cria o pedido de teste (o `pedidos-falso` publica `pedido_criado`), o teste espera as cotações, o comprador escolhe a mais barata, o teste espera a transportadora escalar o caminhão e, no fim, cancela o pedido para liberar a frota.
 
 | Métrica | Resultado |
 |---|---|
@@ -252,6 +254,8 @@ Passou, **com pouca folga**. O limite vem do pool de 5 conexões por cópia (10 
 | Caminhão ou motorista em duas viagens ativas ao mesmo tempo | 0, em 233 consultas ao banco durante o teste (a cada 0,3 s) |
 
 Passou com folga. Os 110 pedidos sem caminhão não são erro: a frota do seed tem 7 caminhões de granel, e, com vários pedidos ao mesmo tempo, a disputa é real. O resultado mostra as regras funcionando sob carga: ninguém cotou sem frota livre (D20), a recusa da viagem levou à próxima cotação ou ao `frete_indisponivel` (RN-23 e RN-24 da ESP-LOG-001), e a reserva condicional nunca deu o mesmo caminhão ou motorista a duas viagens.
+
+**Na máquina do QA (rodada de 04/12/2026, BUG-LOG-002).** O grupo de Teste e Qualidade rodou os dois cenários num WSL2 com 3,7 GiB de memória para tudo: Redpanda, PostgreSQL, as 4 cópias, os falsos, o portal e o k6. O resultado foi 0% de erros HTTP e nenhuma solicitação duplicada, mas o p95 passou do limite: 2,48 s na lista de entregas, 2,35 s no rastreio e 2,08 s na comparação; na escrita, 909 ms na escolha do frete e 33 s do pedido às cotações, com 342 iterações descartadas pelo k6. As regras continuaram certas sob carga, e o tempo foi gasto na fila do pool de 5 conexões por cópia (regra do kit) numa máquina com menos memória. Fica como limitação (seção 13): o critério de desempenho depende da máquina, e a folga já era pouca na nossa.
 
 ### 11.4 Validação por etapa
 
@@ -486,6 +490,13 @@ As especificações [ESP-LOG-001](especificacoes/ESP-LOG-001_Logistica.md) (20 r
 - **Alternativas:** isolamento `SERIALIZABLE` (resolveria, mas com erros de serialização a tratar em todo o serviço); `FOR UPDATE` numa linha do pedido (não há linha antes de o pedido chegar, que é justamente o caso da corrida); um só tópico para os eventos do pedido (depende do grupo de Pedidos e do kit).
 - **Consequências:** os eventos do mesmo pedido passam a ser tratados um por vez; pedidos diferentes continuam em paralelo. A ordem de travar é sempre a mesma (pedido antes de linhas), para não haver espera cruzada. Teste novo: 40 pares de abertura e cancelamento publicados juntos, 6 rodadas sem erro ([explicação 19](explicacoes/19-defeitos-do-qa-cancelamento-e-peso.md)).
 
+### ADR-031: Versões exatas das dependências
+
+- **Contexto:** o QA (04/12/2026) fez um build limpo do commit `a3c25a2` e toda rota respondeu 500 (BUG-LOG-001). O `pyproject.toml` só dava a versão mínima (`fastapi>=0.115`), então cada build baixava a mais nova de tudo. Naquele dia veio o fastapi 0.165.1 com o opentelemetry-api 1.46.0, que mudou o `get_logger`: o fastapi quebrava em toda requisição. Reproduzido aqui no mesmo Python 3.12.7. O fastapi 0.165.2 já corrigiu, mas outro build poderia pegar outra combinação ruim.
+- **Decisão:** `comum/versoes-fixas.txt` lista a versão exata de cada pacote instalado, inclusive os que as nossas dependências puxam. É o conjunto da imagem que passou nos testes. Os Dockerfiles e a `.venv` instalam com `pip install -c comum/versoes-fixas.txt`. O `pyproject.toml` ganhou limite superior em cada dependência e exclui o opentelemetry-api 1.46. Um teste confere que toda dependência do `pyproject.toml` tem versão fixa dentro da faixa e que os Dockerfiles usam o arquivo.
+- **Alternativas:** só `opentelemetry-api<1.46` (resolve este caso, mas não o próximo); ferramenta de lock (`pip-tools`, `uv`, Poetry), que seria mais uma ferramenta para o grupo aprender; imagem base com as dependências já instaladas (outra imagem para manter).
+- **Consequências:** todo build instala as mesmas versões, aqui, no QA e na AWS. Atualizar uma versão passa a ser uma mudança no arquivo, testada antes do commit. As correções de segurança das bibliotecas não chegam sozinhas: é preciso atualizar o arquivo ([explicação 23](explicacoes/23-versoes-fixas-e-rodada-de-qa.md)).
+
 ## 13. Limitações conhecidas
 
 | Limitação | Efeito | Possível evolução |
@@ -496,12 +507,13 @@ As especificações [ESP-LOG-001](especificacoes/ESP-LOG-001_Logistica.md) (20 r
 | Tópicos novos não aprovados | Não existem no kit | Aprovação da Infra (ADR-012) |
 | Migrações sem controle de versão | Só rodam com o banco vazio | Ferramenta de migração (Alembic, Flyway) |
 | Publicação da outbox serializada | Vazão de publicação limitada | Trava por chave em vez de global |
-| p95 de leitura perto de 500 ms com 200 usuários | Pouca folga no critério do kit | Índices específicos, cache de leitura curta, mais cópias |
+| p95 de leitura perto de 500 ms com 200 usuários | Pouca folga no critério do kit; na máquina do QA (WSL2, 3,7 GiB), p95 de 2 a 2,5 s, sem erros (BUG-LOG-002) | Índices específicos, cache de leitura curta, mais cópias |
 | Notificações por empresa, não por usuário | Todos da empresa veem as mesmas | Destinatário por usuário |
 | Transportadora real começa com os 4 tipos de carga | O `empresa_cadastrada` não diz o que a empresa transporta; ela só cota o que a frota comporta (ADR-029) | A Autenticação incluir os tipos de carga no evento |
 | Especificações ERS-LLM ainda sem a revisão do QA (gate G1) | Podem mudar depois da revisão | Revisão do QA |
 | O relógio do módulo nunca volta, e cada rodada da integração o adianta | Depois de muitas rodadas no mesmo ambiente, as CNHs do seed vencem e as transportadoras param de cotar; a suíte avisa e pede `docker compose down -v` | Seed com CNHs de validade longa, ou recriar o ambiente antes de cada rodada |
 | O relógio do módulo só acelera e adianta | Um teste não consegue pôr o relógio num instante exato; os critérios com data conferem relações a partir do `aberta_em` | Rota de teste para fixar o relógio, só no ambiente de desenvolvimento |
+| Banco da AWS no modelo do grupo de Banco de Dados (L25) | Solicitação, cotação e transportadora ficam no `public`, e o código não usa essas tabelas: na AWS, as rotas que usam o banco falham | Adaptar a persistência dos dois serviços às tabelas do BDSD, se o grupo decidir |
 | `SEM_TRANSPORTADORA` com dois status | 404 em `/minha`, 403 nas rotas de cargas e cotação | Unificar em 403 junto com a tela |
 
 ## 14. Divergências em relação ao kit e ao planejado
@@ -565,4 +577,5 @@ As especificações [ESP-LOG-001](especificacoes/ESP-LOG-001_Logistica.md) (20 r
 | 2.3 | 30/11/2026 | Dois defeitos da rodada de QA corrigidos: cancelamento simultâneo à abertura do frete (ADR-030, RN-38) e peso de 0,001 kg (3 casas decimais, migrações 009 e 006) ([explicação 19](explicacoes/19-defeitos-do-qa-cancelamento-e-peso.md)); ESP-LOG-001 1.9, ESP-TRP-001 1.5; 192 testes unitários e 20 de integração |
 | 2.4 | 30/11/2026 | Login na AWS: o token RS256 do Identity-Service vale qualquer que seja `JWT_ALGORITHM` (a AWS injeta `HS256`), com cada algoritmo conferido só com a sua chave (ADR-026 revisto, L18) ([explicação 20](explicacoes/20-token-do-identity-na-aws.md)); modelo do grupo de Banco de Dados registrado (L20); ESP-LOG-001 1.10, ESP-TRP-001 1.6; 197 testes unitários |
 | 2.5 | 03/12/2026 | RDS zerado e banco passado ao grupo de Banco de Dados: DDL dos nossos schemas no formato do BDSD, gerado das migrações e testado (PostgreSQL 17 limpo; 20 testes de integração com os schemas recriados a partir dele); frontend unificado da AWS (L20, L21; [explicação 21](explicacoes/21-banco-zerado-e-ddl-para-o-bdsd.md)); 200 testes unitários |
+| 2.6 | 07/12/2026 | Rodada de QA de 04/12: versões exatas das dependências (BUG-LOG-001, ADR-031), carga na máquina do QA (BUG-LOG-002) e números de testes atualizados (BUG-LOG-003); JWKS do Identity da AWS (L24), `/health/live` pedido pelo guia de deploy da Infra e DDL reescrito pelo grupo de Banco (L25) ([explicação 23](explicacoes/23-versoes-fixas-e-rodada-de-qa.md)); ESP-LOG-001 1.12, ESP-TRP-001 1.8; 221 testes unitários e 20 de integração |
 | 2.6 | 03/12/2026 | Conexão com o Redpanda com TLS e usuário/senha, como a Infra preparou na AWS, e JWKS do servidor da Autenticação quando o do gateway falha (seção 10; L22, L23; [explicação 22](explicacoes/22-kafka-com-senha-e-jwks-da-autenticacao.md)) |

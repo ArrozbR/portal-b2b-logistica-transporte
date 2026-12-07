@@ -121,14 +121,14 @@ Testes unitários, sem Docker:
 
 ```bash
 python -m venv .venv
-.venv/Scripts/python -m pip install -e "comum[testes]"    # Linux/Mac: .venv/bin/python
+.venv/Scripts/python -m pip install -c comum/versoes-fixas.txt -e "comum[testes]"    # Linux/Mac: .venv/bin/python
 .venv/Scripts/python -m pytest
 ```
 
 Testes de integração e de carga, com o ambiente no ar (eles aceleram o relógio e derrubam contêineres; não rode durante uma demonstração):
 
 ```bash
-.venv/Scripts/python -m pytest testes_integracao -v      # 10 testes: cenários distribuídos, fluxo completo, frota, leilão e nova cotação (~3 min)
+.venv/Scripts/python -m pytest testes_integracao -v      # 20 testes: cenários distribuídos, fluxo completo, frota, leilão, nova cotação, cancelamento simultâneo e peso (~2,5 min)
 docker run --rm -i --network logistica-grupo5_default grafana/k6:0.54.0 run - < testes_carga/leitura.js
 docker run --rm -i --network logistica-grupo5_default -e TAXA=10 grafana/k6:0.54.0 run - < testes_carga/escrita.js
 ```

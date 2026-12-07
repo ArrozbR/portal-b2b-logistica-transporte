@@ -5,7 +5,7 @@
 | Campo | Valor |
 |---|---|
 | Identificador | ESP-TRP-001 |
-| Versão | 1.7 |
+| Versão | 1.8 |
 | Status | Em revisão (aguarda o gate G1 do grupo de Teste e Qualidade) |
 | Serviço / Bounded context | `transportadoras-service`: transportadoras homologadas, frota, cotação, escala e viagem simulada. Grupo 5 (Logística e Transporte) do Portal B2B Distribuído |
 | Autores (PO / Dev / QA) | Grupo 5 — Logística e Transporte (PO e Dev). Revisão de QA: grupo de Teste e Qualidade |
@@ -54,7 +54,7 @@ Telas ─► gateway ─REST /api/v1/transportadoras►│ transportadoras-servi
 - Simulação da viagem: coleta, posição a cada passo, parada para descanso, atraso revelado no caminho e entrega (D8 a D10).
 - Cancelamento da viagem e liberação da frota.
 - Cópia do relógio do módulo a partir de `relogio_ajustado` (D18).
-- Saúde (`/health`, `/health/ready`) e métricas (`/metrics`).
+- Saúde (`/health`, `/health/live`, `/health/ready`) e métricas (`/metrics`).
 
 ### 3.2 Fora do escopo (não implementar)
 
@@ -102,12 +102,12 @@ Telas ─► gateway ─REST /api/v1/transportadoras►│ transportadoras-servi
 |---|---|
 | Linguagem / versão | Python 3.12 |
 | Framework | FastAPI com Pydantic v2 |
-| Dependências permitidas | As da ESP-LOG-001 (§5), sem `fpdf2`. Nenhuma outra. |
+| Dependências permitidas | As da ESP-LOG-001 (§5), sem `fpdf2`, nas versões de `comum/versoes-fixas.txt`. Nenhuma outra. |
 | Persistência | PostgreSQL, schema `transportadoras`, usuário `svc_transportadoras`, pool de no máximo 5 conexões por instância. Nenhum estado de negócio só em memória. |
 | Instâncias | Duas cópias iguais (`transportadoras-1` na porta 8109 e `transportadoras-2` na 8119), com o mesmo banco. |
-| Estrutura de arquivos | `services/transportadoras-service/transportadoras/`: `__init__.py` (`SERVICO`, `SCHEMA`, `TOPICO_DLT`), `main.py`, `api.py`, `servico.py`, `cotacao.py` (motor de cotação, puro), `simulacao.py` (plano e passo da viagem, puros). DDL e seeds em `services/transportadoras-service/migracoes/NNN_*.sql`. |
+| Estrutura de arquivos | `services/transportadoras-service/transportadoras/`: `__init__.py` (`SERVICO`, `SCHEMA`, `TOPICO_DLT`), `main.py`, `api.py`, `servico.py`, `cotacao.py` (motor de cotação, puro), `simulacao.py` (plano e passo da viagem, puros), `empresas.py` (transportadora real a partir do `empresa_cadastrada`, RF-14). DDL e seeds em `services/transportadoras-service/migracoes/NNN_*.sql`. |
 | Ponto de entrada | `uvicorn transportadoras.main:app --host 0.0.0.0 --port 8109`. O `lifespan` abre o pool e inicia três rotinas: consumidor, publicador da outbox e viagens (a cada 1 s). |
-| Configuração | As da ESP-LOG-001 (`DB_*`, `KAFKA_*`, `JWT_ALGORITHM`, `AUTH_JWKS_URL`, `JWT_SECRET_KEY`, `LOG_LEVEL`) e `RASTREIO_INTERVALO_SEGUNDOS` (30: o maior intervalo real entre dois passos da viagem, RN-26). |
+| Configuração | As da ESP-LOG-001 (`DB_*`, `KAFKA_*`, `JWT_ALGORITHM`, `AUTH_JWKS_URL`, `JWT_JWKS_URL`, `JWKS_URL`, `JWT_ISSUER`, `JWT_AUDIENCE`, `JWT_SECRET_KEY`, `LOG_LEVEL`) e `RASTREIO_INTERVALO_SEGUNDOS` (30: o maior intervalo real entre dois passos da viagem, RN-26). |
 | Formato de data/hora | Instante e Data. Na cotação digitada, `validaAte` sem fuso é lido no horário de Brasília, e só com a data (`AAAA-MM-DD`) vale até 23:59:59 desse dia em Brasília. |
 | Formato monetário | Valor monetário. |
 | Logs | JSON no stdout, como na ESP-LOG-001. Proibido `print()`. |
@@ -225,7 +225,7 @@ As rotas `/minha`, `/ranking` e `/solicitacoes` têm precedência sobre `/{trans
 
 | ID | Método | Rota | Perfis | Sucesso | Erros possíveis (na ordem de verificação) |
 |---|---|---|---|---|---|
-| API-01 | GET | `/health` | público | 200 | — |
+| API-01 | GET | `/health` e `/health/live` (a mesma resposta) | público | 200 | — |
 | API-02 | GET | `/health/ready` | público | 200 | 503 (corpo próprio) |
 | API-03 | GET | `/metrics` | público | 200 | — |
 | API-04 | GET | `/api/v1/transportadoras` | todos os 4 | 200 | 401/503 (§7.1) → 403 → 422 |
@@ -998,7 +998,7 @@ Cenário: Relógio igual nos dois serviços
 ### RF-12 — Saúde e métricas
 
 - **Prioridade:** Must
-- **Enunciado (EARS):** Quando `/health`, `/health/ready` ou `/metrics` for chamado, o serviço deve responder sem exigir autenticação; `/health/ready` deve responder 503 se o banco ou o Kafka não responder em 3 s.
+- **Enunciado (EARS):** Quando `/health`, `/health/live`, `/health/ready` ou `/metrics` for chamado, o serviço deve responder sem exigir autenticação; `/health/ready` deve responder 503 se o banco ou o Kafka não responder em 3 s.
 - **Interface:** API-01 a API-03
 
 ```gherkin
@@ -1006,6 +1006,7 @@ Cenário: Relógio igual nos dois serviços
 Cenário: Saúde
   Quando GET /health é chamado nas portas 8109 e 8119
   Então a resposta é 200 com status "UP" e service "transportadoras-service"
+  E GET /health/live responde o mesmo
   Quando GET /health/ready é chamado com banco e Redpanda no ar
   Então a resposta é 200 com checks {"banco": "UP", "kafka": "UP"}
   Quando o Redpanda é parado
@@ -1245,6 +1246,7 @@ O CA-28 vem depois do CA-27 no RF-09 porque depende da escala. Os atributos inte
 
 | Versão | Data | Autor | Mudança |
 |---|---|---|---|
+| 1.8 | 2026-12-07 | Grupo 5 | A mesma mudança da ESP-LOG-001 1.12 (pacote `comum`): versões exatas das dependências (BUG-LOG-001 do QA) e o JWKS que a Infra injeta na AWS (`JWT_JWKS_URL`) tentado primeiro. A estrutura de arquivos lista `empresas.py`. `GET /health/live`, igual ao `/health` (API-01, CA-35). Sem mudança de campo, código de erro ou evento. |
 | 1.7 | 2026-12-03 | Grupo 5 | A mesma mudança da ESP-LOG-001 1.11 (pacote `comum`): vários endereços de JWKS, tentados em ordem (L23), e conexão com o Redpanda com TLS e usuário/senha por `KAFKA_SECURITY_PROTOCOL` (L22). Sem mudança de rota, campo, código de erro ou evento. |
 | 1.6 | 2026-11-30 | Grupo 5 | Token: a mesma regra da ESP-LOG-001 1.10 (o pacote `comum` é compartilhado). O RS256 do Identity-Service vale qualquer que seja `JWT_ALGORITHM`, para o login funcionar na AWS, que injeta `HS256` por padrão (L18). |
 | 1.5 | 2026-11-30 | Grupo 5 | `peso_kg` da solicitação recebida com 3 casas decimais (migração 006), como o `pesoKg` que o grupo de Pedidos manda: 0,001 kg era arredondado para 0,00 (achado do QA). Cargas pequenas cotam pelo mesmo cálculo (RN-04), que tem preço mínimo. |

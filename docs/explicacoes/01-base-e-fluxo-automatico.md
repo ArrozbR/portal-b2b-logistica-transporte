@@ -137,7 +137,7 @@ Testes unitários (sem Docker), na raiz do repositório:
 
 ```bash
 python -m venv .venv
-.venv/Scripts/python -m pip install -e "comum[testes]"   # Linux/Mac: .venv/bin/python
+.venv/Scripts/python -m pip install -c comum/versoes-fixas.txt -e "comum[testes]"   # Linux/Mac: .venv/bin/python
 .venv/Scripts/python -m pytest
 ```
 

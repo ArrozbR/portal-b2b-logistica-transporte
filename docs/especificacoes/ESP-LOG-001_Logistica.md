@@ -5,7 +5,7 @@
 | Campo | Valor |
 |---|---|
 | Identificador | ESP-LOG-001 |
-| Versão | 1.11 |
+| Versão | 1.12 |
 | Status | Em revisão (aguarda o gate G1 do grupo de Teste e Qualidade) |
 | Serviço / Bounded context | `logistica-service`: solicitação de frete, escolha do frete, entrega e rastreio. Grupo 5 (Logística e Transporte) do Portal B2B Distribuído |
 | Autores (PO / Dev / QA) | Grupo 5 — Logística e Transporte (PO e Dev). Revisão de QA: grupo de Teste e Qualidade |
@@ -61,7 +61,7 @@ Telas ─► gateway ─REST /api/v1/logistica──►│ logistica-service
 - Ocorrências reportadas pelo comprador ou pelo fornecedor numa entrega (D22).
 - Documentos demonstrativos da entrega em PDF, sem valor fiscal (D21).
 - Notificações no portal para comprador e fornecedor, gravadas na mesma transação da mudança que as gera, e marcação de lida (D22).
-- Saúde (`/health`, `/health/ready`) e métricas (`/metrics`).
+- Saúde (`/health`, `/health/live`, `/health/ready`) e métricas (`/metrics`).
 
 ### 3.2 Fora do escopo (não implementar)
 
@@ -107,12 +107,12 @@ Telas ─► gateway ─REST /api/v1/logistica──►│ logistica-service
 |---|---|
 | Linguagem / versão | Python 3.12 |
 | Framework | FastAPI com Pydantic v2 |
-| Dependências permitidas | Biblioteca padrão, `fastapi` (com `starlette`), `uvicorn[standard]`, `pydantic`, `aiokafka`, `psycopg[binary,pool]` (versão 3, assíncrono, com `psycopg_pool`), `PyJWT[crypto]` (com `cryptography`), `jsonschema`, `prometheus-client` e o pacote `comum` do projeto. `fpdf2` só nos documentos em PDF (fora do escopo, §3.2). Nenhuma outra. |
+| Dependências permitidas | Biblioteca padrão, `fastapi` (com `starlette`), `uvicorn[standard]`, `pydantic`, `aiokafka`, `psycopg[binary,pool]` (versão 3, assíncrono, com `psycopg_pool`), `PyJWT[crypto]` (com `cryptography`), `jsonschema`, `prometheus-client` e o pacote `comum` do projeto. `fpdf2` só nos documentos demonstrativos em PDF (§3.1). Nenhuma outra. As versões exatas de todas, inclusive as que elas puxam, ficam em `comum/versoes-fixas.txt`, e a instalação usa esse arquivo (`pip install -c comum/versoes-fixas.txt ...`), para todo build instalar as mesmas versões. |
 | Persistência | PostgreSQL, schema `logistica`, usuário `svc_logistica`, pool de no máximo 5 conexões por instância (`DB_POOL_MAX`). Nenhum estado de negócio só em memória. |
 | Instâncias | Duas cópias iguais (`logistica-1` na porta 8108 e `logistica-2` na 8118), atrás do gateway, com o mesmo banco. Qualquer rotina pode rodar nas duas ao mesmo tempo sem efeito duplicado. |
-| Estrutura de arquivos | `services/logistica-service/logistica/`: `__init__.py` (constantes `SERVICO`, `SCHEMA`, `TOPICO_DLT`), `main.py` (montagem e rotinas), `api.py` (rotas), `servico.py` (regras com banco), `rastreio.py` (consumo do rastreio), `regras.py` (regras puras, sem banco nem Kafka). `notificacoes.py` e `documentos.py` existem e ficam fora desta versão (§3.2). DDL em `services/logistica-service/migracoes/NNN_*.sql`. |
+| Estrutura de arquivos | `services/logistica-service/logistica/`: `__init__.py` (constantes `SERVICO`, `SCHEMA`, `TOPICO_DLT`), `main.py` (montagem e rotinas), `api.py` (rotas), `servico.py` (regras com banco), `rastreio.py` (consumo do rastreio), `regras.py` (regras puras, sem banco nem Kafka), `pedidos.py` (pedido que nasce sem comprador, RF-20), `notificacoes.py` (notificações no portal, RF-17) e `documentos.py` (documentos demonstrativos em PDF, RF-19). DDL em `services/logistica-service/migracoes/NNN_*.sql`. |
 | Ponto de entrada | `uvicorn logistica.main:app --host 0.0.0.0 --port 8108`. O `lifespan` abre o pool e inicia três rotinas: consumidor, publicador da outbox e prazos (a cada 1 s). |
-| Configuração | `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD`, `DB_POOL_MAX` (5), `KAFKA_BOOTSTRAP_SERVERS`, `KAFKA_SECURITY_PROTOCOL` (`PLAINTEXT`; na AWS pode ser `SASL_SSL`, com `KAFKA_SASL_MECHANISM`, `KAFKA_SASL_USERNAME`, `KAFKA_SASL_PASSWORD` e `KAFKA_SSL_CAFILE`), `JWT_ALGORITHM` (`RS256`), `AUTH_JWKS_URL` (um ou mais endereços separados por vírgula; padrão: o gateway e o servidor da Autenticação), `JWT_SECRET_KEY` (só com `HS256`), `RODADA_COTACAO_SEGUNDOS` (10), `PRAZO_DECISAO_SEGUNDOS` (43200), `LOG_LEVEL` (`INFO`). |
+| Configuração | `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD`, `DB_POOL_MAX` (5), `KAFKA_BOOTSTRAP_SERVERS`, `KAFKA_SECURITY_PROTOCOL` (`PLAINTEXT`; na AWS pode ser `SASL_SSL`, com `KAFKA_SASL_MECHANISM`, `KAFKA_SASL_USERNAME`, `KAFKA_SASL_PASSWORD` e `KAFKA_SSL_CAFILE`), `JWT_ALGORITHM` (`RS256`), `AUTH_JWKS_URL` (um ou mais endereços separados por vírgula; sem ela, o `JWT_JWKS_URL` ou o `JWKS_URL` que a Infra injeta na AWS, depois o gateway e o servidor da Autenticação), `JWT_ISSUER` (`identity-service`), `JWT_AUDIENCE` (`b2b-platform`), `JWT_SECRET_KEY` (só com `HS256`), `RODADA_COTACAO_SEGUNDOS` (10), `PRAZO_DECISAO_SEGUNDOS` (43200), `LOG_LEVEL` (`INFO`). |
 | Formato de data/hora | Instante e Data (glossário). |
 | Formato monetário | Valor monetário (glossário). |
 | Logs | Uma linha JSON por registro no stdout, com `timestamp`, `level`, `service`, `correlationId` e `message`. Proibido `print()`. |
@@ -143,7 +143,7 @@ Comportamento das portas:
 - **Ordem de uma escrita.** Validar → alterar o estado → gravar o evento na outbox → commit. Se qualquer passo falhar, nada é gravado, nem o evento. Kafka fora do ar não impede a escrita: o evento espera na outbox.
 - **Consumo.** Grupo `logistica-service`, tópicos `pedido_criado`, `cotacao_recebida`, `pedido_atualizado` e `rastreio_atualizado`. O offset só é confirmado depois de a mensagem ser processada ou ir para a DLT (RN-30).
 - **Relógio.** Estado numa linha da tabela `logistica.relogio` (`base_real`, `base_virtual`, `fator`, `versao`). Só este serviço altera (API-12). Cada chamada de `agora` lê o banco (sem cache), para as duas cópias verem a mesma hora. Proibido `datetime.now()` em regra de negócio, exceto na rodada (RN-10).
-- **Autenticação.** Chaves públicas no JWKS de `AUTH_JWKS_URL`, guardadas por 1 hora. Um `kid` desconhecido faz nova busca, no máximo uma a cada 5 s. Com vários endereços, cada um é tentado em ordem até um conhecer o `kid`: o padrão é `http://gateway:8080/.well-known/jwks.json` e, depois, `https://identity.matheus-alves.dev/.well-known/jwks.json` (o servidor do grupo de Autenticação; na AWS, o JWKS do gateway responde 502, L23).
+- **Autenticação.** Chaves públicas no JWKS de `AUTH_JWKS_URL`, guardadas por 1 hora. Um `kid` desconhecido faz nova busca, no máximo uma a cada 5 s. Com vários endereços, cada um é tentado em ordem até um conhecer o `kid`: sem `AUTH_JWKS_URL`, vêm o `JWT_JWKS_URL` e o `JWKS_URL`, quando definidos (na AWS, a Infra injeta os dois apontando para o `usuarios-service` de lá), e depois o padrão: `http://gateway:8080/.well-known/jwks.json` e `https://identity.matheus-alves.dev/.well-known/jwks.json` (o servidor do grupo de Autenticação, que o login do site do UX usa; L23). Endereço repetido conta uma vez.
 
 ## 6. Modelo de domínio
 
@@ -304,7 +304,7 @@ ENTREGUE, CANCELADA e RECUSADA são finais. Rastreio de entrega encerrada é ign
 
 ### 7.1 Autenticação e contexto da requisição
 
-Toda rota, exceto as públicas, exige `Authorization: Bearer <token>`. Rotas públicas: `/health`, `/health/ready`, `/metrics`, `/docs` e `/openapi.json`.
+Toda rota, exceto as públicas, exige `Authorization: Bearer <token>`. Rotas públicas: `/health`, `/health/live`, `/health/ready`, `/metrics`, `/docs` e `/openapi.json`.
 
 O token é o JWT RS256 do grupo de Autenticação (D25). O token RS256 é aceito qualquer que seja `JWT_ALGORITHM`: na AWS, a Infraestrutura injeta `HS256` por padrão (L18). O cabeçalho do token só escolhe o caminho; a chave e o algoritmo da conferência são os do caminho: RS256 só com a chave pública do JWKS, HS256 só com `JWT_SECRET_KEY` (nunca um com a chave do outro). Qualquer outro `alg` (inclusive `none`) → 401 `TOKEN_INVALIDO`. A chave pública vem do JWKS (`AUTH_JWKS_URL`, endereços tentados em ordem), pelo `kid` do cabeçalho. Claims usados (os do Identity-Service, `TokenIssuer.cs`): `sub` (usuário), `iss`, `aud`, `exp`, `platform_role` (`NONE`, `SUPPORT_AGENT` ou `PLATFORM_ADMIN`), `view_mode` (`NONE`, `SINGLE` ou `MACRO_GROUP`), `tenant_id` (empresa), `active_scope` e `permissions`. `sub`, `exp`, `iss` e `aud` são obrigatórios; `iss` deve ser `JWT_ISSUER` (padrão `"identity-service"`) e `aud` deve ser `JWT_AUDIENCE` (padrão `"b2b-platform"`).
 
@@ -339,7 +339,7 @@ Listagens paginadas: `?page=` (≥ 1, padrão 1) e `?size=` (1 a 100, padrão 10
 
 | ID | Método | Rota | Perfis | Sucesso | Erros possíveis (na ordem de verificação) |
 |---|---|---|---|---|---|
-| API-01 | GET | `/health` | público | 200 | — |
+| API-01 | GET | `/health` e `/health/live` (a mesma resposta) | público | 200 | — |
 | API-02 | GET | `/health/ready` | público | 200 | 503 (corpo próprio) |
 | API-03 | GET | `/metrics` | público | 200 | — |
 | API-04 | GET | `/api/v1/logistica/solicitacoes` | comprador, fornecedor, admin | 200 | 401/503 (§7.1) → 403 → 422 `DADOS_INVALIDOS` |
@@ -1579,7 +1579,7 @@ Cenário: Ajuste inválido
 ### RF-15 — Saúde e métricas
 
 - **Prioridade:** Must
-- **Enunciado (EARS):** Quando `/health`, `/health/ready` ou `/metrics` for chamado, o serviço deve responder sem exigir autenticação; `/health/ready` deve responder 503 se o banco ou o Kafka não responder em 3 s.
+- **Enunciado (EARS):** Quando `/health`, `/health/live`, `/health/ready` ou `/metrics` for chamado, o serviço deve responder sem exigir autenticação; `/health/ready` deve responder 503 se o banco ou o Kafka não responder em 3 s.
 - **Interface:** API-01, API-02, API-03
 
 ```gherkin
@@ -1587,6 +1587,7 @@ Cenário: Ajuste inválido
 Cenário: Saúde, prontidão e métricas
   Quando GET /health é chamado em cada cópia (portas 8108 e 8118), sem cabeçalhos
   Então a resposta é 200 com status "UP" e service "logistica-service"
+  E GET /health/live responde o mesmo
   Quando GET /health/ready é chamado com banco e Redpanda no ar
   Então a resposta é 200 com status "READY" e checks {"banco": "UP", "kafka": "UP"}
   Quando o contêiner do Redpanda é parado e GET /health/ready é chamado
@@ -2120,6 +2121,7 @@ Q-03, Q-04, Q-05 e Q-11 têm decisão tomada e implementada; o que falta é a co
 
 | Versão | Data | Autor | Mudança |
 |---|---|---|---|
+| 1.12 | 2026-12-07 | Grupo 5 | Rodada de QA de 04/12 (BUG-LOG-001 e BUG-LOG-003). §5: as dependências passam a ter versões exatas (`comum/versoes-fixas.txt`). Sem isso, um build limpo instalou fastapi 0.165.1 com opentelemetry-api 1.46.0, e toda rota respondia 500. A estrutura de arquivos lista `pedidos.py`, `notificacoes.py` e `documentos.py`, que estão no escopo (§3.1), e o `fpdf2` aponta para o §3.1. Configuração e §6: sem `AUTH_JWKS_URL`, o `JWT_JWKS_URL` (ou `JWKS_URL`) que a Infra passou a injetar na AWS é tentado primeiro. `GET /health/live`, igual ao `/health`, pedido pelo guia de deploy da Infra (API-01, CA-60). Sem mudança de campo, código de erro ou evento. |
 | 1.11 | 2026-12-03 | Grupo 5 | Configuração, §6 e §7.1 (caso 3): `AUTH_JWKS_URL` aceita vários endereços, tentados em ordem; o padrão inclui o servidor do grupo de Autenticação, porque na AWS o JWKS do gateway responde 502 (L23). Conexão com o Redpanda por `KAFKA_SECURITY_PROTOCOL` (TLS e usuário/senha, como a Infra preparou na AWS, L22). Sem mudança de rota, campo, código de erro ou evento. |
 | 1.10 | 2026-11-30 | Grupo 5 | Token (§6): o RS256 do Identity-Service é aceito qualquer que seja `JWT_ALGORITHM`. Na AWS, a Infraestrutura injeta `HS256` por padrão, e o token real era recusado com 401 (L18). O HS256 continua aceito só com `JWT_ALGORITHM=HS256`; cada algoritmo é conferido só com a sua chave. CA-20 ganha três casos. |
 | 1.9 | 2026-11-30 | Grupo 5 | Dois defeitos achados pelo QA. (1) Cancelamento ao mesmo tempo que a abertura do frete deixava o pedido cancelado com a solicitação ABERTA: agora cada evento trava o pedido antes de ler ou gravar (RN-38, nova; RN-06; CA-92). (2) `pesoKg` 0.001 era arredondado para 0,00 pelo banco e recusado: `peso_kg` passa a ter 3 casas decimais, como o contrato do grupo de Pedidos (migração 009), e um peso com mais de 3 casas vai para a DLT na primeira tentativa (RN-01, CA-93). |
