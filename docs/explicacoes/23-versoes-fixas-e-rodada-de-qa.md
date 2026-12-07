@@ -122,6 +122,10 @@ O grupo de Banco de Dados não aplicou o nosso DDL do jeito que mandamos. Reescr
 
 O nosso código não usa essas tabelas. Por isso, na AWS, as rotas que usam o banco continuam falhando. Adaptar significa reescrever a parte de banco dos dois serviços. **O grupo decidiu esperar o grupo de Banco terminar a parte dele** (hoje ninguém grava em `public.empresa`, e sem isso a transportadora e o pedido nem entram, por causa das chaves estrangeiras). Até lá, a demonstração completa continua no ambiente local.
 
+## 7. `GET /api/v1/auth/me` no Identity falso
+
+A tela de rastreamento do UX (PR #17 do repositório deles) foi testada contra o nosso ambiente local. Eles notaram que, ao recarregar a página, a tela pedia login de novo: ela chama `GET /api/v1/auth/me` para saber quem está logado, e o nosso `usuarios-falso` não tinha essa rota. Agora tem, com a mesma resposta do Identity-Service de verdade (`MeEndpoint.cs`): os claims do token (`sub`, `tenant_id`, `active_scope`, `view_mode` e os outros), sem cache, e 401 sem token válido. Conferido pelo portal: login, troca de contexto e `/me` com o comprador. Com os 2 testes novos (`comum/tests/test_usuarios_falso.py`), são 223 testes unitários.
+
 ## Perguntas que o professor pode fazer
 
 **Por que o erro só apareceu no QA, e não aqui?**
