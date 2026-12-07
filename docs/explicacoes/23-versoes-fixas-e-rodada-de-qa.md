@@ -122,6 +122,19 @@ O grupo de Banco de Dados não aplicou o nosso DDL do jeito que mandamos. Reescr
 
 O nosso código não usa essas tabelas. Por isso, na AWS, as rotas que usam o banco continuam falhando. Adaptar significa reescrever a parte de banco dos dois serviços. **O grupo decidiu esperar o grupo de Banco terminar a parte dele** (hoje ninguém grava em `public.empresa`, e sem isso a transportadora e o pedido nem entram, por causa das chaves estrangeiras). Até lá, a demonstração completa continua no ambiente local.
 
+### O que mudou na noite de 07/12
+
+| Quem | O que fez | O que significa |
+|---|---|---|
+| Grupo de Banco | Aplicou a 010 (nossas tabelas, na versão deles) e a 012 (peso do produto) no RDS e fechou a issue #8 | O banco da AWS está pronto do lado deles |
+| Grupo de Banco e Identity | 015 e 016: o Identity grava `public.empresa` e os perfis, e as empresas que já existiam foram copiadas | Caiu o bloqueio da nossa decisão: a transportadora já consegue entrar em `public.transportadora` |
+| Grupo de Pedidos | Grava o endereço de destino em `public.endereco` e o liga ao pedido (`endereco_destino_id`); a origem é o endereço do fornecedor | A solicitação já tem de onde tirar a origem e o destino que o `public` exige |
+| Grupo de Banco | Abriu a issue #7 no nosso repositório: quem grava a empresa da transportadora e os endereços da solicitação | Precisa de resposta nossa |
+
+Agora, **o que falta é só o nosso código**: reescrever a parte de banco dos dois serviços para as tabelas do `public`, ler o peso e o detalhe do outro serviço, e dar uma empresa às transportadoras simuladas (elas não existem no Identity). A demonstração continua no ambiente local.
+
+**Reteste do QA (07/12, commit `810f6af`, build limpo): aprovado com ressalvas.** Os 252 testes passaram (223 unitários, 20 de integração e 9 do próprio QA), e os defeitos BUG-LOG-001 e BUG-LOG-003 foram validados. As ressalvas são o p95 do teste de carga na máquina do QA, que tem pouca memória (BUG-LOG-002; 0% de erro e nenhuma duplicada), e a integração com os outros grupos.
+
 ## 7. `GET /api/v1/auth/me` no Identity falso
 
 A tela de rastreamento do UX (PR #17 do repositório deles) foi testada contra o nosso ambiente local. Eles notaram que, ao recarregar a página, a tela pedia login de novo: ela chama `GET /api/v1/auth/me` para saber quem está logado, e o nosso `usuarios-falso` não tinha essa rota. Agora tem, com a mesma resposta do Identity-Service de verdade (`MeEndpoint.cs`): os claims do token (`sub`, `tenant_id`, `active_scope`, `view_mode` e os outros), sem cache, e 401 sem token válido. Conferido pelo portal: login, troca de contexto e `/me` com o comprador. Com os 2 testes novos (`comum/tests/test_usuarios_falso.py`), são 223 testes unitários.
