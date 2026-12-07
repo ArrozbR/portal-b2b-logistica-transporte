@@ -20,3 +20,6 @@ Thumbs.db
 # Front-end
 node_modules/
 dist/
+
+# Gerado pelo pip install -e (não versionar)
+*.egg-info/

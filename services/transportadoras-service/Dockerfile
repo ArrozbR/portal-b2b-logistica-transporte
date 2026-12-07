@@ -10,7 +10,8 @@ ENV PYTHONUNBUFFERED=1 \
 WORKDIR /app
 
 COPY comum/ /opt/comum/
-RUN pip install /opt/comum
+# Versões exatas (BUG-LOG-001): sem o -c, cada build baixava a mais nova de tudo.
+RUN pip install -c /opt/comum/versoes-fixas.txt /opt/comum
 
 COPY services/transportadoras-service/transportadoras/ ./transportadoras/
 
