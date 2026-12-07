@@ -95,7 +95,23 @@ Como cada endereço é tentado até um conhecer a chave (explicação 22), valem
 
 O guia de deploy da Infra (`docs/GUIA-DEPLOY-GRUPOS.md`, item 3) pede `GET /health` **e** `GET /health/live`, os dois com 200 e `{"status": "UP"}`. Os grupos de Produtos e de Compra e Demanda acrescentaram a rota no dia 06/12. A nossa só tinha `/health`. Agora `/health/live` é a mesma rota, criada em `comum/comum/web.py`, e vale nos dois serviços (teste em `comum/tests/test_saude.py`).
 
-## 5. O que ainda depende de outro grupo (L25)
+## 5. Deploy no modelo novo da Infra (Trivy e atualização em sequência)
+
+A Infra atualizou o modelo de deploy (`docs/templates/deploy-microservico.yml` do kit), e o guia passou a pedir que todos o usem. Os nossos dois workflows foram refeitos a partir dele:
+
+| Passo | O que faz |
+|---|---|
+| Testes unitários | Acréscimo nosso: com as versões de `comum/versoes-fixas.txt`. Teste falhando não vai para a AWS |
+| Build | Igual a antes: `-f services/<serviço>/Dockerfile`, a partir da raiz |
+| **Trivy** | Procura vulnerabilidades conhecidas na imagem. Se achar uma **CRITICAL** que já tenha correção, o deploy para (RNF-26 do kit) |
+| Push no ECR | Só a imagem aprovada |
+| **Atualização em sequência** | Atualiza a `app1`, espera ela ficar saudável e só então a `app2`. Se a `app1` falhar, a `app2` continua com a versão antiga: o serviço não sai do ar (RFI-15) |
+
+Antes de trocar, passamos o Trivy aqui na nossa imagem. As bibliotecas Python estavam limpas, mas o Debian da imagem base (`python:3.12.7-slim`, Debian 12.8) tinha **7 vulnerabilidades CRITICAL** já corrigidas (gnutls, openssl e perl). Com o modelo novo, o deploy pararia. Os dois Dockerfiles passaram a atualizar os pacotes do sistema no build (`apt-get upgrade`), como o grupo de Pedidos fez: a imagem foi para Debian 12.15, com 0 CRITICAL.
+
+Repare na diferença com a seção 1: as bibliotecas Python ficam **fixas** (para o comportamento não mudar), e os pacotes do sistema são **atualizados** a cada build (para receber as correções de segurança). O nosso código não usa esses pacotes diretamente.
+
+## 6. O que ainda depende de outro grupo (L25)
 
 O grupo de Banco de Dados não aplicou o nosso DDL do jeito que mandamos. Reescreveu-o (`migrations/010_logistica_transportadoras.sql` do BDSD):
 
@@ -104,7 +120,7 @@ O grupo de Banco de Dados não aplicou o nosso DDL do jeito que mandamos. Reescr
 - cada serviço lê uma tabela do outro;
 - as transportadoras de demonstração ficaram de fora.
 
-O nosso código não usa essas tabelas. Por isso, na AWS, as rotas que usam o banco continuam falhando. Adaptar significa reescrever a parte de banco dos dois serviços, e isso depende de decisão do grupo. A demonstração completa continua no ambiente local.
+O nosso código não usa essas tabelas. Por isso, na AWS, as rotas que usam o banco continuam falhando. Adaptar significa reescrever a parte de banco dos dois serviços. **O grupo decidiu esperar o grupo de Banco terminar a parte dele** (hoje ninguém grava em `public.empresa`, e sem isso a transportadora e o pedido nem entram, por causa das chaves estrangeiras). Até lá, a demonstração completa continua no ambiente local.
 
 ## Perguntas que o professor pode fazer
 
@@ -116,6 +132,9 @@ Porque a nossa imagem tinha sido montada antes, com versões que funcionavam jun
 
 **Por que não usaram uma ferramenta de lock, como Poetry ou `uv`?**
 Resolveria do mesmo jeito, mas seria mais uma ferramenta para o grupo aprender e para os Dockerfiles instalarem. O `pip install -c` já vem com o Python, e o arquivo é uma lista simples, `pacote==versão`.
+
+**O que é o Trivy e por que ele pode barrar o deploy?**
+É um programa que compara cada pacote da imagem com uma lista pública de vulnerabilidades. O kit exige zero vulnerabilidades CRITICAL que já tenham correção: se o Trivy achar uma, a imagem não vai para a AWS. Com a atualização em sequência, mesmo um deploy com problema não derruba o serviço, porque a `app2` só é atualizada depois de a `app1` ficar saudável.
 
 **E as correções de segurança das bibliotecas?**
 Com versão fixa, elas não chegam sozinhas. É o preço da previsibilidade: para atualizar, muda-se o arquivo e roda-se a bateria de testes antes do commit (seção 1).
