@@ -155,6 +155,8 @@ O grupo de Autenticação passou usuários de demonstração do Identity-Service
 
 **A correção.** O serviço aceita até 60 segundos de diferença de relógio, nos dois sentidos (`JWT_TOLERANCIA_SEGUNDOS`, padrão 60; RN-39). Um token expirado há menos de 60 segundos também passa, o que é o preço da tolerância. É prática comum: no .NET, a linguagem do Identity, a conferência de token tem 5 minutos de tolerância por padrão. São 3 testes unitários novos (225 no total).
 
+**Depois da correção**, o comprador recebeu 200 já na primeira chamada. A transportadora (escopo CARRIER) também foi aceita: `/transportadoras/minha` respondeu 404 `SEM_TRANSPORTADORA`, porque a empresa dela só entra no nosso banco quando o Identity publica o `empresa_cadastrada` (D28), e a lista de entregas da logística respondeu 403, porque é só para comprador, fornecedor e admin. São as respostas que as regras mandam.
+
 Isso é um problema clássico de sistemas distribuídos: **cada máquina tem o seu relógio, e eles nunca batem exatamente**. Por isso o nosso relógio do módulo fica no banco (D18), e por isso a conferência do token precisa de folga.
 
 ## Perguntas que o professor pode fazer
