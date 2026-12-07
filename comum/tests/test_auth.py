@@ -128,7 +128,23 @@ def test_token_invalido(caso, token):
 
 
 def test_token_expirado():
-    assert codigo(token_da_autenticacao(segundos=-10)) == (401, "TOKEN_EXPIRADO")
+    assert codigo(token_da_autenticacao(segundos=-auth.TOLERANCIA_PADRAO - 10)) == (401, "TOKEN_EXPIRADO")
+
+
+def test_relogio_do_identity_adiantado_e_tolerado():
+    # Teste com o Identity real (07/12): o Docker estava 4 s atrás, e o token, usado logo
+    # depois do login, parecia emitido no futuro (iat) e era recusado.
+    agora = int(time.time())
+    token = token_da_autenticacao(iat=agora + 5)
+    assert auth.decodificar(token).perfil == "comprador"
+    # Expirado há pouco (dentro da tolerância) ainda vale; além dela, não.
+    assert auth.decodificar(token_da_autenticacao(segundos=-5)).perfil == "comprador"
+
+
+def test_tolerancia_vem_da_configuracao(monkeypatch):
+    monkeypatch.setenv("JWT_TOLERANCIA_SEGUNDOS", "0")
+    assert codigo(token_da_autenticacao(iat=int(time.time()) + 5)) == (401, "TOKEN_INVALIDO")
+    assert codigo(token_da_autenticacao(segundos=-5)) == (401, "TOKEN_EXPIRADO")
 
 
 def test_jwks_fora_do_ar(monkeypatch):

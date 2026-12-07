@@ -76,6 +76,10 @@ JWKS_PADRAO = ("http://gateway:8080/.well-known/jwks.json,"
                "https://identity.matheus-alves.dev/.well-known/jwks.json")
 EMISSOR_PADRAO = "identity-service"     # JWT_ISSUER do Identity-Service
 AUDIENCIA_PADRAO = "b2b-platform"       # JWT_AUDIENCE do Identity-Service
+# Diferença aceita entre o relógio do Identity e o desta máquina, nos dois sentidos (iat e exp).
+# Sem ela, um token usado logo depois do login é recusado se o relógio daqui estiver atrás
+# ("emitido no futuro"): no teste com o Identity real, o Docker estava 4 s atrás.
+TOLERANCIA_PADRAO = 60                  # JWT_TOLERANCIA_SEGUNDOS
 
 _bearer = HTTPBearer(auto_error=False)
 
@@ -195,13 +199,15 @@ def decodificar(token: str) -> Usuario:
     alg = _algoritmo_do_token(token)
     chave = _chave(token, alg)
     try:
+        tolerancia = config.inteiro("JWT_TOLERANCIA_SEGUNDOS", TOLERANCIA_PADRAO)
         if alg == "RS256":
-            claims = jwt.decode(token, chave, algorithms=[alg],
+            claims = jwt.decode(token, chave, algorithms=[alg], leeway=tolerancia,
                                 issuer=config.texto("JWT_ISSUER", EMISSOR_PADRAO),
                                 audience=config.texto("JWT_AUDIENCE", AUDIENCIA_PADRAO),
                                 options={"require": ["exp", "sub", "iss", "aud"]})
         else:  # o token do kit não tem iss nem aud
-            claims = jwt.decode(token, chave, algorithms=[alg], options={"require": ["exp", "sub"]})
+            claims = jwt.decode(token, chave, algorithms=[alg], leeway=tolerancia,
+                                options={"require": ["exp", "sub"]})
     except jwt.ExpiredSignatureError:
         raise Problema(401, "TOKEN_EXPIRADO", "Token expirado", "O token de acesso expirou. Faça login de novo.")
     except (jwt.InvalidAudienceError, jwt.InvalidIssuerError):
