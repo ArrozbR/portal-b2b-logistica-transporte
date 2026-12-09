@@ -3,9 +3,12 @@
 - Consulta das transportadoras homologadas e ranking de desempenho (D6).
 - Cargas disponíveis e cotação digitada (D3), para transportadoras reais.
 - Cadastro de motoristas e veículos (D19): só a própria transportadora ou um administrador.
+
+Banco no modelo do grupo de Banco (L25): as rotas leem as subconsultas de consultas.py
+(TRANSPORTADORAS, SOLICITACOES, COTACOES, VIAGENS), com as mesmas colunas de antes.
+Todo id é UUID: um id que não é UUID responde 404, como um id que não existe.
 """
 
-import uuid
 from contextlib import contextmanager
 from datetime import date, datetime, time
 from decimal import Decimal
@@ -19,8 +22,10 @@ from comum.auth import Usuario, exigir_perfis
 from comum.db import BancoDeDados, buscar_todos, buscar_um
 from comum.erros import Problema
 from comum.formatos import BRASILIA
+from comum.ids import eh_uuid
 from comum.web import Pagina, paginacao, resposta_paginada
 
+from .consultas import COTACOES, SOLICITACOES, TRANSPORTADORAS, VIAGENS
 from .servico import Transportadoras, iso, linha_para_json
 
 CAMPOS = """
@@ -59,7 +64,8 @@ class DadosCotacao(BaseModel):
     dataEntregaPrevista: date = Field(..., description="Data em que a carga chega (prazo estimado)")
     validaAte: datetime = Field(..., description="Até quando a proposta vale (hora do módulo). Só a data "
                                                  "(AAAA-MM-DD) vale até o fim desse dia, no horário de Brasília")
-    observacoes: str | None = Field(None, max_length=500)
+    # 255: o tamanho de public.cotacao_frete.observacoes no banco do grupo de Banco (L25).
+    observacoes: str | None = Field(None, max_length=255)
 
     @field_validator("validaAte", mode="before")
     @classmethod
@@ -78,7 +84,7 @@ class DadosCotacao(BaseModel):
 
 
 # Cargas compatíveis com a transportadora: abertas e dentro do prazo, mais as que ela cotou.
-SQL_CARGAS = """
+SQL_CARGAS = f"""
     SELECT s.id, s.pedido_id, s.produto_nome, s.tipo_carga, s.peso_kg, s.origem_cidade, s.origem_uf,
            s.destino_cidade, s.destino_uf, s.distancia_km, s.data_coleta_prevista, s.prazo_decisao_em,
            s.data_entrega_desejada,
@@ -86,8 +92,8 @@ SQL_CARGAS = """
            c.id AS minha_cotacao_id, c.preco AS minha_cotacao_preco, c.prazo_dias AS minha_cotacao_prazo,
            c.data_entrega_prevista AS minha_cotacao_entrega, c.origem_cotacao AS minha_cotacao_origem,
            c.emitida_em AS minha_cotacao_emitida_em
-      FROM transportadoras.solicitacao_recebida s
-      LEFT JOIN transportadoras.cotacao_emitida c ON c.solicitacao_id = s.id AND c.transportadora_id = %(tid)s
+      FROM {SOLICITACOES} s
+      LEFT JOIN {COTACOES} c ON c.solicitacao_id = s.id AND c.transportadora_id = %(tid)s
      WHERE s.tipo_carga = ANY(%(tipos)s)
        AND (%(ufs)s::text[] IS NULL OR (s.origem_uf = ANY(%(ufs)s) AND s.destino_uf = ANY(%(ufs)s)))
        AND (%(todas)s OR (s.status = 'ABERTA' AND s.prazo_decisao_em > %(agora)s) OR c.id IS NOT NULL)
@@ -96,26 +102,26 @@ SQL_CARGAS = """
 """
 
 # Ranking: viagens e cotações de cada transportadora (D6), com filtro opcional por tipo de carga.
-SQL_RANKING = """
+SQL_RANKING = f"""
     SELECT t.id, t.nome, t.simulada, t.tipos_carga,
            COALESCE(vi.entregas, 0) AS entregas, COALESCE(vi.no_prazo, 0) AS no_prazo,
            vi.atraso_medio_horas, COALESCE(vi.escolhida, 0) AS vezes_escolhida,
            COALESCE(co.cotacoes, 0) AS cotacoes, co.preco_medio_t_km
-      FROM transportadoras.transportadora t
+      FROM {TRANSPORTADORAS} t
       LEFT JOIN LATERAL (
             SELECT count(*) FILTER (WHERE v.status = 'ENTREGUE') AS entregas,
                    count(*) FILTER (WHERE v.status = 'ENTREGUE' AND v.no_prazo) AS no_prazo,
                    round(avg(v.atraso_real_horas) FILTER (WHERE v.status = 'ENTREGUE'), 1) AS atraso_medio_horas,
                    count(*) AS escolhida
-              FROM transportadoras.viagem v
-              JOIN transportadoras.solicitacao_recebida s ON s.id = v.solicitacao_id
+              FROM {VIAGENS} v
+              JOIN {SOLICITACOES} s ON s.id = v.solicitacao_id
              WHERE v.transportadora_id = t.id AND (%(tipo)s::text IS NULL OR s.tipo_carga = %(tipo)s)
       ) vi ON TRUE
       LEFT JOIN LATERAL (
             SELECT count(*) AS cotacoes,
                    round(avg(c.preco / NULLIF(s.peso_kg / 1000.0 * s.distancia_km, 0)), 4) AS preco_medio_t_km
-              FROM transportadoras.cotacao_emitida c
-              JOIN transportadoras.solicitacao_recebida s ON s.id = c.solicitacao_id
+              FROM {COTACOES} c
+              JOIN {SOLICITACOES} s ON s.id = c.solicitacao_id
              WHERE c.transportadora_id = t.id AND (%(tipo)s::text IS NULL OR s.tipo_carga = %(tipo)s)
       ) co ON TRUE
      WHERE t.ativa
@@ -163,17 +169,33 @@ def situacao_da_carga(linha: dict, transportadora_id: str, agora: datetime) -> s
     return "ENCERRADA"
 
 
+def _nao_encontrada(transportadora_id: str) -> Problema:
+    return Problema(404, "TRANSPORTADORA_NAO_ENCONTRADA", "Transportadora não encontrada",
+                    f"Não existe transportadora {transportadora_id}.")
+
+
+def _motorista_nao_encontrado(motorista_id: str) -> Problema:
+    return Problema(404, "MOTORISTA_NAO_ENCONTRADO", "Motorista não encontrado",
+                    f"Não existe motorista {motorista_id} nesta transportadora.")
+
+
+def _veiculo_nao_encontrado(veiculo_id: str) -> Problema:
+    return Problema(404, "VEICULO_NAO_ENCONTRADO", "Veículo não encontrado",
+                    f"Não existe veículo {veiculo_id} nesta transportadora.")
+
+
 def criar_rotas(db: BancoDeDados, servico: Transportadoras) -> APIRouter:
     rotas = APIRouter(prefix="/api/v1/transportadoras")
     todos = exigir_perfis("comprador", "fornecedor", "transportadora", "admin")
     donos = exigir_perfis("transportadora", "admin")
 
     async def conferir_dono(conn, transportadora_id: str, usuario: Usuario) -> None:
-        linha = await buscar_um(conn, "SELECT empresa_id FROM transportadoras.transportadora WHERE id = %s",
+        if not eh_uuid(transportadora_id):  # todo id é UUID (L25): não existe
+            raise _nao_encontrada(transportadora_id)
+        linha = await buscar_um(conn, f"SELECT empresa_id FROM {TRANSPORTADORAS} t WHERE id = %s",
                                 (transportadora_id,))
         if linha is None:
-            raise Problema(404, "TRANSPORTADORA_NAO_ENCONTRADA", "Transportadora não encontrada",
-                           f"Não existe transportadora {transportadora_id}.")
+            raise _nao_encontrada(transportadora_id)
         if not usuario.admin and linha["empresa_id"] != usuario.empresa_id:
             raise Problema(403, "OUTRA_TRANSPORTADORA", "Acesso negado",
                            "Uma transportadora só gerencia a própria frota.")
@@ -181,12 +203,14 @@ def criar_rotas(db: BancoDeDados, servico: Transportadoras) -> APIRouter:
     # ------------------------------------------------------------------ rotas fixas (antes de /{transportadora_id})
     @rotas.get("/minha", tags=["transportadoras"], summary="A transportadora da empresa do usuário")
     async def minha(usuario: Usuario = Depends(exigir_perfis("transportadora"))):
-        async with db.transacao() as conn:
-            linha = await buscar_um(conn, f"""
-                SELECT {CAMPOS} FROM transportadoras.transportadora t
-                  LEFT JOIN transportadoras.regra_cotacao r ON r.transportadora_id = t.id
-                 WHERE t.empresa_id = %s
-            """, (usuario.empresa_id,))
+        linha = None
+        if eh_uuid(usuario.empresa_id):  # empresa fora do public.empresa (token antigo do kit): nenhuma
+            async with db.transacao() as conn:
+                linha = await buscar_um(conn, f"""
+                    SELECT {CAMPOS} FROM {TRANSPORTADORAS} t
+                      LEFT JOIN transportadoras.regra_cotacao r ON r.transportadora_id = t.id
+                     WHERE t.empresa_id = %s
+                """, (usuario.empresa_id,))
         if linha is None:
             raise Problema(404, "SEM_TRANSPORTADORA", "Transportadora não encontrada",
                            "A sua empresa não tem uma transportadora homologada.")
@@ -196,7 +220,7 @@ def criar_rotas(db: BancoDeDados, servico: Transportadoras) -> APIRouter:
     async def ranking(tipoCarga: TipoCarga | None = Query(None, description="Filtra por tipo de carga"),
                       pagina: Pagina = Depends(paginacao), _: Usuario = Depends(todos)):
         async with db.transacao() as conn:
-            total = (await buscar_um(conn, "SELECT count(*) AS n FROM transportadoras.transportadora WHERE ativa"))["n"]
+            total = (await buscar_um(conn, f"SELECT count(*) AS n FROM {TRANSPORTADORAS} t WHERE ativa"))["n"]
             linhas = await buscar_todos(conn, SQL_RANKING, {"tipo": tipoCarga, "limite": pagina.size,
                                                             "deslocamento": pagina.offset})
         itens = []
@@ -215,9 +239,11 @@ def criar_rotas(db: BancoDeDados, servico: Transportadoras) -> APIRouter:
         usuario: Usuario = Depends(exigir_perfis("transportadora")),
     ):
         async with db.transacao() as conn:
-            transportadora = await buscar_um(conn, """
-                SELECT id, tipos_carga, ufs_atendidas FROM transportadoras.transportadora WHERE empresa_id = %s
-            """, (usuario.empresa_id,))
+            transportadora = None
+            if eh_uuid(usuario.empresa_id):
+                transportadora = await buscar_um(conn, f"""
+                    SELECT id, tipos_carga, ufs_atendidas FROM {TRANSPORTADORAS} t WHERE empresa_id = %s
+                """, (usuario.empresa_id,))
             if transportadora is None:
                 raise Problema(403, "SEM_TRANSPORTADORA", "Acesso negado",
                                "A sua empresa não tem uma transportadora homologada.")
@@ -249,9 +275,9 @@ def criar_rotas(db: BancoDeDados, servico: Transportadoras) -> APIRouter:
     @rotas.get("", tags=["transportadoras"], summary="Lista as transportadoras homologadas")
     async def listar(pagina: Pagina = Depends(paginacao), _: Usuario = Depends(todos)):
         async with db.transacao() as conn:
-            total = (await buscar_um(conn, "SELECT count(*) AS total FROM transportadoras.transportadora"))["total"]
+            total = (await buscar_um(conn, f"SELECT count(*) AS total FROM {TRANSPORTADORAS} t"))["total"]
             linhas = await buscar_todos(conn, f"""
-                SELECT {CAMPOS} FROM transportadoras.transportadora t
+                SELECT {CAMPOS} FROM {TRANSPORTADORAS} t
                   LEFT JOIN transportadoras.regra_cotacao r ON r.transportadora_id = t.id
                  ORDER BY t.nome LIMIT %s OFFSET %s
             """, (pagina.size, pagina.offset))
@@ -259,15 +285,16 @@ def criar_rotas(db: BancoDeDados, servico: Transportadoras) -> APIRouter:
 
     @rotas.get("/{transportadora_id}", tags=["transportadoras"], summary="Detalhe de uma transportadora")
     async def obter(transportadora_id: str, _: Usuario = Depends(todos)):
+        if not eh_uuid(transportadora_id):
+            raise _nao_encontrada(transportadora_id)
         async with db.transacao() as conn:
             linha = await buscar_um(conn, f"""
-                SELECT {CAMPOS} FROM transportadoras.transportadora t
+                SELECT {CAMPOS} FROM {TRANSPORTADORAS} t
                   LEFT JOIN transportadoras.regra_cotacao r ON r.transportadora_id = t.id
                  WHERE t.id = %s
             """, (transportadora_id,))
         if linha is None:
-            raise Problema(404, "TRANSPORTADORA_NAO_ENCONTRADA", "Transportadora não encontrada",
-                           f"Não existe transportadora {transportadora_id}.")
+            raise _nao_encontrada(transportadora_id)
         return linha_para_json(linha)
 
     # ------------------------------------------------------------------ motoristas
@@ -294,10 +321,10 @@ def criar_rotas(db: BancoDeDados, servico: Transportadoras) -> APIRouter:
                 raise _cnh_duplicada()
             with _sem_duplicidade(_cnh_duplicada()):
                 linha = await buscar_um(conn, f"""
-                    INSERT INTO transportadoras.motorista (id, transportadora_id, nome, telefone, cnh_numero,
+                    INSERT INTO transportadoras.motorista (transportadora_id, nome, telefone, cnh_numero,
                                                            cnh_categoria, cnh_validade)
-                    VALUES (%s, %s, %s, %s, %s, %s, %s) RETURNING {CAMPOS_MOTORISTA}
-                """, (f"mot-{uuid.uuid4().hex[:10]}", transportadora_id, dados.nome, dados.telefone, dados.cnhNumero,
+                    VALUES (%s, %s, %s, %s, %s, %s) RETURNING {CAMPOS_MOTORISTA}
+                """, (transportadora_id, dados.nome, dados.telefone, dados.cnhNumero,
                       dados.cnhCategoria, dados.cnhValidade))
         return linha_para_json(linha)
 
@@ -306,10 +333,10 @@ def criar_rotas(db: BancoDeDados, servico: Transportadoras) -> APIRouter:
                                   usuario: Usuario = Depends(donos)):
         async with db.transacao() as conn:
             await conferir_dono(conn, transportadora_id, usuario)
-            if not await buscar_um(conn, "SELECT 1 FROM transportadoras.motorista WHERE id = %s "
-                                         "AND transportadora_id = %s", (motorista_id, transportadora_id)):
-                raise Problema(404, "MOTORISTA_NAO_ENCONTRADO", "Motorista não encontrado",
-                               f"Não existe motorista {motorista_id} nesta transportadora.")
+            if not eh_uuid(motorista_id) or not await buscar_um(
+                    conn, "SELECT 1 FROM transportadoras.motorista WHERE id = %s AND transportadora_id = %s",
+                    (motorista_id, transportadora_id)):
+                raise _motorista_nao_encontrado(motorista_id)
             if await buscar_um(conn, "SELECT 1 FROM transportadoras.motorista WHERE transportadora_id = %s "
                                      "AND cnh_numero = %s AND id <> %s",
                                (transportadora_id, dados.cnhNumero, motorista_id)):
@@ -351,10 +378,10 @@ def criar_rotas(db: BancoDeDados, servico: Transportadoras) -> APIRouter:
                 raise _placa_duplicada(dados.placa)
             with _sem_duplicidade(_placa_duplicada(dados.placa)):
                 linha = await buscar_um(conn, f"""
-                    INSERT INTO transportadoras.veiculo (id, transportadora_id, placa, tipo, capacidade_kg, tipos_carga,
+                    INSERT INTO transportadoras.veiculo (transportadora_id, placa, tipo, capacidade_kg, tipos_carga,
                                                          categoria_cnh_exigida)
-                    VALUES (%s, %s, %s, %s, %s, %s, %s) RETURNING {CAMPOS_VEICULO}
-                """, (f"vei-{uuid.uuid4().hex[:10]}", transportadora_id, dados.placa, dados.tipo, dados.capacidadeKg,
+                    VALUES (%s, %s, %s, %s, %s, %s) RETURNING {CAMPOS_VEICULO}
+                """, (transportadora_id, dados.placa, dados.tipo, dados.capacidadeKg,
                       list(dados.tiposCarga), dados.categoriaCnhExigida))
         return linha_para_json(linha)
 
@@ -363,10 +390,10 @@ def criar_rotas(db: BancoDeDados, servico: Transportadoras) -> APIRouter:
                                 usuario: Usuario = Depends(donos)):
         async with db.transacao() as conn:
             await conferir_dono(conn, transportadora_id, usuario)
-            if not await buscar_um(conn, "SELECT 1 FROM transportadoras.veiculo WHERE id = %s "
-                                         "AND transportadora_id = %s", (veiculo_id, transportadora_id)):
-                raise Problema(404, "VEICULO_NAO_ENCONTRADO", "Veículo não encontrado",
-                               f"Não existe veículo {veiculo_id} nesta transportadora.")
+            if not eh_uuid(veiculo_id) or not await buscar_um(
+                    conn, "SELECT 1 FROM transportadoras.veiculo WHERE id = %s AND transportadora_id = %s",
+                    (veiculo_id, transportadora_id)):
+                raise _veiculo_nao_encontrado(veiculo_id)
             if await buscar_um(conn, "SELECT 1 FROM transportadoras.veiculo WHERE placa = %s AND id <> %s",
                                (dados.placa, veiculo_id)):
                 raise _placa_duplicada(dados.placa)
@@ -394,8 +421,10 @@ async def _desativar(db: BancoDeDados, conferir_dono, usuario: Usuario, transpor
     tabela_sql, codigo, nome = nomes[tabela]
     async with db.transacao() as conn:
         await conferir_dono(conn, transportadora_id, usuario)
-        linha = await buscar_um(conn, f"SELECT viagem_atual_id FROM {tabela_sql} WHERE id = %s "
-                                      "AND transportadora_id = %s FOR UPDATE", (item_id, transportadora_id))
+        linha = None
+        if eh_uuid(item_id):  # todo id é UUID (L25)
+            linha = await buscar_um(conn, f"SELECT viagem_atual_id FROM {tabela_sql} WHERE id = %s "
+                                          "AND transportadora_id = %s FOR UPDATE", (item_id, transportadora_id))
         if linha is None:
             raise Problema(404, f"{codigo}_NAO_ENCONTRADO", f"{nome} não encontrado",
                            f"Não existe {tabela} {item_id} nesta transportadora.")

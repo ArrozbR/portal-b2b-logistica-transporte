@@ -6,8 +6,12 @@ Usa a frota da Rodovia Sul (seed 902) e confere no banco que nada mudou.
 """
 
 from apoio import consultar
+from comum.demonstracao import TRANSPORTADORAS
 
-BASE = "/api/v1/transportadoras/transp-rodovia"
+BASE = f"/api/v1/transportadoras/{TRANSPORTADORAS['rodovia']}"
+# Frota da Rodovia Sul no seed 902.
+MOTORISTA_1, MOTORISTA_2 = "d1000000-0000-4000-8000-000000000061", "d1000000-0000-4000-8000-000000000062"
+VEICULO_1, VEICULO_2 = "d2000000-0000-4000-8000-000000000061", "d2000000-0000-4000-8000-000000000062"
 
 
 def _motorista(motorista_id: str) -> dict:
@@ -26,22 +30,22 @@ def _veiculo(veiculo_id: str) -> dict:
 
 def test_alterar_com_cnh_ou_placa_de_outro_cadastro_responde_409(api, entrar):
     rodovia = entrar("usr-transp-rodovia")
-    motorista, outro_motorista = _motorista("mot-rod-2"), _motorista("mot-rod-1")
-    veiculo, outro_veiculo = _veiculo("vei-rod-2"), _veiculo("vei-rod-1")
+    motorista, outro_motorista = _motorista(MOTORISTA_2), _motorista(MOTORISTA_1)
+    veiculo, outro_veiculo = _veiculo(VEICULO_2), _veiculo(VEICULO_1)
 
-    resposta = api.put(f"{BASE}/motoristas/mot-rod-2", headers=rodovia,
+    resposta = api.put(f"{BASE}/motoristas/{MOTORISTA_2}", headers=rodovia,
                        json={**motorista, "cnhNumero": outro_motorista["cnhNumero"]})
     assert resposta.status_code == 409 and resposta.json()["codigo"] == "MOTORISTA_DUPLICADO"
-    assert _motorista("mot-rod-2") == motorista
+    assert _motorista(MOTORISTA_2) == motorista
 
-    resposta = api.put(f"{BASE}/veiculos/vei-rod-2", headers=rodovia,
+    resposta = api.put(f"{BASE}/veiculos/{VEICULO_2}", headers=rodovia,
                        json={**veiculo, "placa": outro_veiculo["placa"]})
     assert resposta.status_code == 409 and resposta.json()["codigo"] == "PLACA_DUPLICADA"
-    assert _veiculo("vei-rod-2") == veiculo
+    assert _veiculo(VEICULO_2) == veiculo
 
     # A própria CNH e a própria placa não contam como duplicidade
-    assert api.put(f"{BASE}/motoristas/mot-rod-2", headers=rodovia, json=motorista).status_code == 200
-    assert api.put(f"{BASE}/veiculos/vei-rod-2", headers=rodovia, json=veiculo).status_code == 200
+    assert api.put(f"{BASE}/motoristas/{MOTORISTA_2}", headers=rodovia, json=motorista).status_code == 200
+    assert api.put(f"{BASE}/veiculos/{VEICULO_2}", headers=rodovia, json=veiculo).status_code == 200
 
     # Cadastro inexistente: 404 vem antes da duplicidade
     resposta = api.put(f"{BASE}/motoristas/nao-existe", headers=rodovia,

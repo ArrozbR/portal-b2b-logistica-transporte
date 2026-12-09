@@ -10,7 +10,7 @@ import math
 import uuid
 from datetime import date, datetime, timedelta, timezone
 
-from apoio import consultar, esperar, publicar_pedido
+from apoio import SOLICITACOES_TRP, consultar, esperar, publicar_pedido
 
 SORRISO, SANTOS = (-12.5453, -55.7114), (-23.9608, -46.3336)
 
@@ -28,7 +28,7 @@ def _distancia_da_reta_km(ponto, a=SORRISO, b=SANTOS) -> float:
 def _entrega_alocada(api, comprador, **pedido) -> tuple[str, str]:
     pedido_id = publicar_pedido(**pedido)["aggregateId"]
     solicitacao_id = esperar(lambda: consultar(
-        "SELECT id FROM logistica.solicitacao_frete WHERE pedido_id = %s AND status = 'COTADA'", (pedido_id,)),
+        "SELECT id FROM public.solicitacao_frete WHERE pedido_id = %s AND status = 'COTADA'", (pedido_id,)),
         mensagem="solicitação não ficou COTADA")[0]["id"]
     resposta = api.post(f"/api/v1/logistica/solicitacoes/{solicitacao_id}/selecionar-frete",
                         json={"modo": "AUTOMATICO"}, headers={**comprador, "Idempotency-Key": str(uuid.uuid4())})
@@ -65,9 +65,9 @@ def test_prazo_desejado_chega_a_transportadora_e_validade_so_com_a_data(api, ent
     desejada = (date.today() + timedelta(days=400)).isoformat()  # bem depois da hora do módulo
     pedido_id = publicar_pedido(dataEntregaDesejada=desejada)["aggregateId"]
     solicitacao_id = esperar(lambda: consultar(
-        "SELECT id FROM transportadoras.solicitacao_recebida WHERE pedido_id = %s", (pedido_id,)),
+        f"SELECT id FROM {SOLICITACOES_TRP} s WHERE s.pedido_id = %s", (pedido_id,)),
         mensagem="a transportadora não recebeu a solicitação")[0]["id"]
-    assert str(consultar("SELECT data_entrega_desejada FROM transportadoras.solicitacao_recebida WHERE id = %s",
+    assert str(consultar(f"SELECT data_entrega_desejada FROM {SOLICITACOES_TRP} s WHERE s.id = %s",
                          (solicitacao_id,))[0]["data_entrega_desejada"]) == desejada
 
     cargas = api.get("/api/v1/transportadoras/solicitacoes", headers=rodovia, params={"size": 100}).json()["items"]

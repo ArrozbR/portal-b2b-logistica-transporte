@@ -9,9 +9,7 @@ pedido ficava cancelado com o frete ABERTO. Agora as duas travam o pedido (ESP-L
 O teste publica muitos pares de uma vez, sem esperar entre eles, para provocar a corrida.
 """
 
-import uuid
-
-from apoio import consultar, esperar, publicar_juntos
+from apoio import cancelar_no_public, consultar, esperar, gravar_no_public, novo_pedido_id, pedido_de_teste, publicar_juntos
 
 from comum.eventos import montar_envelope
 
@@ -19,22 +17,17 @@ PARES = 40
 STATUS_ABERTOS = ("ABERTA", "COTADA", "SEM_COTACAO")
 
 
-def _pedido(pedido_id: str) -> dict:
-    return {
-        "pedidoId": pedido_id, "compradorId": "emp-comprador-1", "fornecedorId": "emp-fornecedor-1",
-        "produtoId": "prod-soja", "fornecimentoId": "forn-soja-1", "produtoNome": "Soja em grão",
-        "quantidade": 24000, "unidade": "KG", "pesoKg": 24000, "tipoTransporte": "GRANEL", "valorTotal": 192000.0,
-        "origem": {"cidade": "Sorriso", "uf": "MT"}, "destino": {"cidade": "Santos", "uf": "SP"},
-    }
-
-
 def test_cancelamento_simultaneo_a_abertura_nunca_deixa_o_frete_aberto():
-    pedidos = [f"ped-it-{uuid.uuid4().hex[:8]}" for _ in range(PARES)]
+    pedidos = [novo_pedido_id() for _ in range(PARES)]
     eventos = []
     for p in pedidos:
-        eventos.append(("pedido_criado", montar_envelope("pedido_criado", "testes-integracao", p, _pedido(p))))
+        # Como o grupo de Pedidos: o pedido vai para o public e é cancelado lá antes dos eventos (L25).
+        payload = pedido_de_teste(p)
+        gravar_no_public(payload)
+        eventos.append(("pedido_criado", montar_envelope("pedido_criado", "testes-integracao", p, payload)))
         eventos.append(("pedido_atualizado", montar_envelope(
             "pedido_atualizado", "testes-integracao", p, {"pedidoId": p, "status": "CANCELADO"})))
+    cancelar_no_public(pedidos)
     ids = [env["eventId"] for _, env in eventos]
     publicar_juntos(eventos)
 
@@ -44,8 +37,8 @@ def test_cancelamento_simultaneo_a_abertura_nunca_deixa_o_frete_aberto():
 
     # Os dois eventos de cada pedido já foram tratados: nenhum pedido pode ter frete em aberto.
     abertos = consultar("""
-        SELECT pedido_id, status FROM logistica.solicitacao_frete
-         WHERE pedido_id = ANY(%s) AND status = ANY(%s)
+        SELECT pedido_id, status FROM public.solicitacao_frete
+         WHERE pedido_id = ANY(%s::uuid[]) AND status = ANY(%s)
     """, (pedidos, list(STATUS_ABERTOS)))
     assert abertos == [], f"pedidos cancelados com frete em aberto: {abertos}"
 
@@ -53,9 +46,9 @@ def test_cancelamento_simultaneo_a_abertura_nunca_deixa_o_frete_aberto():
     # primeiro) ou cancelamento registrado sem solicitação (o cancelamento veio primeiro).
     resultado = consultar("""
         SELECT p.pedido_id,
-               (SELECT count(*) FROM logistica.solicitacao_frete s WHERE s.pedido_id = p.pedido_id) AS solicitacoes,
+               (SELECT count(*) FROM public.solicitacao_frete s WHERE s.pedido_id = p.pedido_id) AS solicitacoes,
                EXISTS (SELECT 1 FROM logistica.pedido_cancelado c WHERE c.pedido_id = p.pedido_id) AS registrado
-          FROM unnest(%s::text[]) AS p(pedido_id)
+          FROM unnest(%s::uuid[]) AS p(pedido_id)
     """, (pedidos,))
     sem_rastro = [r["pedido_id"] for r in resultado if r["solicitacoes"] == 0 and not r["registrado"]]
     assert sem_rastro == [], f"pedidos sem solicitação nem cancelamento registrado: {sem_rastro}"

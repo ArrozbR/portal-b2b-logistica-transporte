@@ -1,31 +1,33 @@
 -- =============================================================================
 -- transportadoras-service | frota de exemplo para desenvolvimento e demonstração
 -- Dois motoristas e dois veículos por transportadora. Nomes, telefones, CNHs e
--- placas são FICTÍCIOS. NÃO aplicar no ambiente do kit.
+-- placas são FICTÍCIOS. NÃO aplicar no banco da AWS sem combinar com o grupo de Banco.
+-- Ids: d1... motorista, d2... veículo; os dois últimos dígitos dizem a transportadora
+-- (1 Expressa, 2 Econômica, 3 Graneleira, 4 Frio Sul, 5 Segura) e o número.
 -- =============================================================================
 
 INSERT INTO transportadoras.motorista (id, transportadora_id, nome, telefone, cnh_numero, cnh_categoria, cnh_validade)
 VALUES
-    ('mot-exp-1', 'transp-expressa',   'Carlos Mendes',      '(65) 99988-7766', '03345678910', 'E', '2029-05-10'),
-    ('mot-exp-2', 'transp-expressa',   'Ana Paula Ribeiro',  '(65) 99911-2233', '04456789021', 'E', '2028-09-22'),
-    ('mot-eco-1', 'transp-economica',  'José Almeida',       '(11) 98877-6655', '05567890132', 'E', '2027-12-01'),
-    ('mot-eco-2', 'transp-economica',  'Marcos Vieira',      '(11) 97766-5544', '06678901243', 'E', '2030-03-15'),
-    ('mot-gra-1', 'transp-graneleira', 'Luciana Prado',      '(65) 99655-4433', '07789012354', 'E', '2029-01-30'),
-    ('mot-gra-2', 'transp-graneleira', 'Roberto Nunes',      '(66) 99544-3322', '08890123465', 'E', '2028-06-18'),
-    ('mot-fri-1', 'transp-frio',       'Fernanda Costa',     '(41) 99433-2211', '09901234576', 'E', '2029-08-08'),
-    ('mot-fri-2', 'transp-frio',       'Paulo Henrique Dias','(41) 99322-1100', '10012345687', 'E', '2027-11-11'),
-    ('mot-per-1', 'transp-perigosos',  'Ricardo Gomes',      '(31) 99211-0099', '11123456798', 'E', '2030-02-02'),
-    ('mot-per-2', 'transp-perigosos',  'Sandra Lima',        '(31) 99100-9988', '12234567809', 'E', '2028-10-10');
+    ('d1000000-0000-4000-8000-000000000011', 'e0000000-0000-4000-8000-000000000001', 'Carlos Mendes',       '(65) 99988-7766', '03345678910', 'E', '2029-05-10'),
+    ('d1000000-0000-4000-8000-000000000012', 'e0000000-0000-4000-8000-000000000001', 'Ana Paula Ribeiro',   '(65) 99911-2233', '04456789021', 'E', '2028-09-22'),
+    ('d1000000-0000-4000-8000-000000000021', 'e0000000-0000-4000-8000-000000000002', 'José Almeida',        '(11) 98877-6655', '05567890132', 'E', '2027-12-01'),
+    ('d1000000-0000-4000-8000-000000000022', 'e0000000-0000-4000-8000-000000000002', 'Marcos Vieira',       '(11) 97766-5544', '06678901243', 'E', '2030-03-15'),
+    ('d1000000-0000-4000-8000-000000000031', 'e0000000-0000-4000-8000-000000000003', 'Luciana Prado',       '(65) 99655-4433', '07789012354', 'E', '2029-01-30'),
+    ('d1000000-0000-4000-8000-000000000032', 'e0000000-0000-4000-8000-000000000003', 'Roberto Nunes',       '(66) 99544-3322', '08890123465', 'E', '2028-06-18'),
+    ('d1000000-0000-4000-8000-000000000041', 'e0000000-0000-4000-8000-000000000004', 'Fernanda Costa',      '(41) 99433-2211', '09901234576', 'E', '2029-08-08'),
+    ('d1000000-0000-4000-8000-000000000042', 'e0000000-0000-4000-8000-000000000004', 'Paulo Henrique Dias', '(41) 99322-1100', '10012345687', 'E', '2027-11-11'),
+    ('d1000000-0000-4000-8000-000000000051', 'e0000000-0000-4000-8000-000000000005', 'Ricardo Gomes',       '(31) 99211-0099', '11123456798', 'E', '2030-02-02'),
+    ('d1000000-0000-4000-8000-000000000052', 'e0000000-0000-4000-8000-000000000005', 'Sandra Lima',         '(31) 99100-9988', '12234567809', 'E', '2028-10-10');
 
 INSERT INTO transportadoras.veiculo (id, transportadora_id, placa, tipo, capacidade_kg, tipos_carga, categoria_cnh_exigida)
 VALUES
-    ('vei-exp-1', 'transp-expressa',   'ABC1D23', 'CARRETA_GRANELEIRA', 32000, ARRAY['GRANEL'], 'E'),
-    ('vei-exp-2', 'transp-expressa',   'BRA2E34', 'CARRETA_SIDER',      28000, ARRAY['CARGA_SECA', 'GRANEL'], 'E'),
-    ('vei-eco-1', 'transp-economica',  'QWE3F45', 'CARRETA_GRANELEIRA', 30000, ARRAY['GRANEL'], 'E'),
-    ('vei-eco-2', 'transp-economica',  'RTY4G56', 'TRUCK_BAU',          14000, ARRAY['CARGA_SECA'], 'C'),
-    ('vei-gra-1', 'transp-graneleira', 'UIO5H67', 'BITREM_GRANELEIRO',  37000, ARRAY['GRANEL'], 'E'),
-    ('vei-gra-2', 'transp-graneleira', 'PAS6J78', 'CARRETA_GRANELEIRA', 30000, ARRAY['GRANEL'], 'E'),
-    ('vei-fri-1', 'transp-frio',       'DFG7K89', 'CARRETA_FRIGORIFICA',26000, ARRAY['REFRIGERADO'], 'E'),
-    ('vei-fri-2', 'transp-frio',       'HJK8L90', 'TRUCK_FRIGORIFICO',  12000, ARRAY['REFRIGERADO'], 'C'),
-    ('vei-per-1', 'transp-perigosos',  'ZXC9M01', 'CARRETA_TANQUE',     30000, ARRAY['PERIGOSO'], 'E'),
-    ('vei-per-2', 'transp-perigosos',  'VBN0N12', 'TRUCK_TANQUE',       15000, ARRAY['PERIGOSO'], 'C');
+    ('d2000000-0000-4000-8000-000000000011', 'e0000000-0000-4000-8000-000000000001', 'ABC1D23', 'CARRETA_GRANELEIRA',  32000, ARRAY['GRANEL'], 'E'),
+    ('d2000000-0000-4000-8000-000000000012', 'e0000000-0000-4000-8000-000000000001', 'BRA2E34', 'CARRETA_SIDER',       28000, ARRAY['CARGA_SECA', 'GRANEL'], 'E'),
+    ('d2000000-0000-4000-8000-000000000021', 'e0000000-0000-4000-8000-000000000002', 'QWE3F45', 'CARRETA_GRANELEIRA',  30000, ARRAY['GRANEL'], 'E'),
+    ('d2000000-0000-4000-8000-000000000022', 'e0000000-0000-4000-8000-000000000002', 'RTY4G56', 'TRUCK_BAU',           14000, ARRAY['CARGA_SECA'], 'C'),
+    ('d2000000-0000-4000-8000-000000000031', 'e0000000-0000-4000-8000-000000000003', 'UIO5H67', 'BITREM_GRANELEIRO',   37000, ARRAY['GRANEL'], 'E'),
+    ('d2000000-0000-4000-8000-000000000032', 'e0000000-0000-4000-8000-000000000003', 'PAS6J78', 'CARRETA_GRANELEIRA',  30000, ARRAY['GRANEL'], 'E'),
+    ('d2000000-0000-4000-8000-000000000041', 'e0000000-0000-4000-8000-000000000004', 'DFG7K89', 'CARRETA_FRIGORIFICA', 26000, ARRAY['REFRIGERADO'], 'E'),
+    ('d2000000-0000-4000-8000-000000000042', 'e0000000-0000-4000-8000-000000000004', 'HJK8L90', 'TRUCK_FRIGORIFICO',   12000, ARRAY['REFRIGERADO'], 'C'),
+    ('d2000000-0000-4000-8000-000000000051', 'e0000000-0000-4000-8000-000000000005', 'ZXC9M01', 'CARRETA_TANQUE',      30000, ARRAY['PERIGOSO'], 'E'),
+    ('d2000000-0000-4000-8000-000000000052', 'e0000000-0000-4000-8000-000000000005', 'VBN0N12', 'TRUCK_TANQUE',        15000, ARRAY['PERIGOSO'], 'C');

@@ -9,6 +9,7 @@ from fastapi.testclient import TestClient
 from comum import auth
 from comum.erros import Problema
 from comum.ferramentas import usuarios_falso
+from comum.demonstracao import EMPRESA_COMPRADOR, TRANSPORTADORAS
 
 
 class JwksDoFalso:
@@ -33,7 +34,7 @@ def test_login_e_troca_de_contexto_dao_o_token_do_comprador(cliente):
     corpo = login.json()
     assert corpo["user"]["name"] == "João Silva" and corpo["user"]["platform_role"] == "NONE"
     contexto = corpo["available_contexts"][0]
-    assert contexto["tenant_id"] == "emp-comprador-1" and contexto["available_scopes"] == ["BUYER"]
+    assert contexto["tenant_id"] == EMPRESA_COMPRADOR and contexto["available_scopes"] == ["BUYER"]
 
     # O token do login ainda não tem empresa: o módulo responde 403 CONTEXTO_NAO_SELECIONADO.
     with pytest.raises(Problema) as erro:
@@ -42,16 +43,16 @@ def test_login_e_troca_de_contexto_dao_o_token_do_comprador(cliente):
 
     troca = cliente.post("/api/v1/auth/switch-context",
                          headers={"Authorization": f"Bearer {corpo['access_token']}"},
-                         json={"view_mode": "SINGLE", "target_scope": "BUYER", "target_tenant_id": "emp-comprador-1"})
+                         json={"view_mode": "SINGLE", "target_scope": "BUYER", "target_tenant_id": EMPRESA_COMPRADOR})
     assert troca.status_code == 200 and troca.json()["context"]["active_scope"] == "BUYER"
-    assert auth.decodificar(troca.json()["access_token"]) == auth.Usuario("usr-comprador-1", "emp-comprador-1",
+    assert auth.decodificar(troca.json()["access_token"]) == auth.Usuario("usr-comprador-1", EMPRESA_COMPRADOR,
                                                                           "comprador")
 
 
 def test_refresh_mantem_o_contexto_e_gira_o_refresh_token(cliente):
     login = entrar(cliente, "rodovia@demo.grupo5").json()
     cliente.post("/api/v1/auth/switch-context", headers={"Authorization": f"Bearer {login['access_token']}"},
-                 json={"view_mode": "SINGLE", "target_scope": "CARRIER", "target_tenant_id": "emp-transp-rodovia"})
+                 json={"view_mode": "SINGLE", "target_scope": "CARRIER", "target_tenant_id": TRANSPORTADORAS["rodovia"]})
     # A troca de contexto fica na sessão: o refresh devolve o token da transportadora.
     novo = cliente.post("/api/v1/auth/refresh", json={"refresh_token": login["refresh_token"]})
     assert novo.status_code == 200
@@ -73,7 +74,7 @@ def test_login_invalido(cliente, email, senha):
 
 def test_troca_para_empresa_ou_escopo_que_o_usuario_nao_tem(cliente):
     token = entrar(cliente, "comprador@demo.grupo5").json()["access_token"]
-    for corpo in ({"view_mode": "SINGLE", "target_scope": "CARRIER", "target_tenant_id": "emp-comprador-1"},
+    for corpo in ({"view_mode": "SINGLE", "target_scope": "CARRIER", "target_tenant_id": EMPRESA_COMPRADOR},
                   {"view_mode": "SINGLE", "target_scope": "BUYER", "target_tenant_id": "emp-outra"}):
         r = cliente.post("/api/v1/auth/switch-context", headers={"Authorization": f"Bearer {token}"}, json=corpo)
         assert r.status_code == 403
@@ -87,9 +88,9 @@ def test_me_devolve_os_claims_do_token_como_o_identity(cliente):
     assert antes.json()["view_mode"] == "NONE" and antes.json()["tenant_id"] is None
 
     troca = cliente.post("/api/v1/auth/switch-context", headers={"Authorization": f"Bearer {login['access_token']}"},
-                         json={"view_mode": "SINGLE", "target_scope": "BUYER", "target_tenant_id": "emp-comprador-1"})
+                         json={"view_mode": "SINGLE", "target_scope": "BUYER", "target_tenant_id": EMPRESA_COMPRADOR})
     eu = cliente.get("/api/v1/auth/me", headers={"Authorization": f"Bearer {troca.json()['access_token']}"}).json()
-    assert eu["sub"] == "usr-comprador-1" and eu["tenant_id"] == "emp-comprador-1"
+    assert eu["sub"] == "usr-comprador-1" and eu["tenant_id"] == EMPRESA_COMPRADOR
     assert eu["active_scope"] == "BUYER" and eu["view_mode"] == "SINGLE" and eu["platform_role"] == "NONE"
 
 

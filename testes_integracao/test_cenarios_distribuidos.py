@@ -18,16 +18,17 @@ import uuid
 
 import httpx
 
-from apoio import (COPIAS_LOGISTICA, COPIAS_TRANSPORTADORAS, PORTAL, consultar, docker_compose, esperar,
-                   mensagens_do_topico, metrica, publicar, publicar_pedido)
+from apoio import (COPIAS_LOGISTICA, COPIAS_TRANSPORTADORAS, COTACOES, ENTREGAS, PORTAL, SOLICITACOES,
+                   SOLICITACOES_TRP, cancelar_no_public, consultar, docker_compose, esperar, mensagens_do_topico,
+                   metrica, publicar, publicar_pedido)
 
 
 def solicitacao_cotada(pedido_id: str, cotacoes: int = 3) -> str | None:
     """Id da solicitação quando ela está COTADA com `cotacoes` cotações válidas."""
-    linhas = consultar("""
-        SELECT s.id FROM logistica.solicitacao_frete s
+    linhas = consultar(f"""
+        SELECT s.id FROM {SOLICITACOES} s
          WHERE s.pedido_id = %s AND s.status = 'COTADA'
-           AND (SELECT count(*) FROM logistica.cotacao c WHERE c.solicitacao_id = s.id AND c.status = 'VALIDA') = %s
+           AND (SELECT count(*) FROM {COTACOES} c WHERE c.solicitacao_id = s.id AND c.status = 'VALIDA') = %s
     """, (pedido_id, cotacoes))
     return linhas[0]["id"] if linhas else None
 
@@ -53,13 +54,13 @@ def test_mensagem_duplicada_tem_efeito_uma_vez_so():
     solicitacao_id = esperar(lambda: solicitacao_cotada(pedido_id), mensagem="solicitação não ficou COTADA")
     esperar(lambda: sum(metrica(b, "eventos_consumidos_total", rotulos) for b in COPIAS_LOGISTICA) - antes >= 4,
             segundos=20, mensagem="as 4 repetições não foram contadas como duplicadas")
-    assert len(consultar("SELECT 1 FROM logistica.solicitacao_frete WHERE pedido_id = %s", (pedido_id,))) == 1
+    assert len(consultar("SELECT 1 FROM public.solicitacao_frete WHERE pedido_id = %s", (pedido_id,))) == 1
     assert consultar("SELECT count(*) AS n FROM logistica.processed_events WHERE event_id = %s",
                      (envelope["eventId"],))[0]["n"] == 1
     assert consultar("SELECT count(*) AS n FROM logistica.outbox WHERE topico = 'solicitacao_frete_criada' "
                      "AND chave = %s", (solicitacao_id,))[0]["n"] == 1
     assert len(mensagens_do_topico("solicitacao_frete_criada", solicitacao_id)) == 1
-    assert consultar("SELECT count(*) AS n FROM logistica.cotacao WHERE solicitacao_id = %s",
+    assert consultar("SELECT count(*) AS n FROM public.cotacao_frete WHERE solicitacao_frete_id = %s",
                      (solicitacao_id,))[0]["n"] == 3  # uma por transportadora compatível, não 15
 
 
@@ -68,7 +69,7 @@ def test_mensagem_duplicada_tem_efeito_uma_vez_so():
 def test_escolhas_simultaneas_nas_duas_copias_geram_um_frete_so(entrar, relogio):
     pedido_id = publicar_pedido()["aggregateId"]
     solicitacao_id = esperar(lambda: solicitacao_cotada(pedido_id), mensagem="solicitação não ficou COTADA")
-    cotacoes = [c["id"] for c in consultar("SELECT id FROM logistica.cotacao WHERE solicitacao_id = %s ORDER BY id",
+    cotacoes = [c["id"] for c in consultar(f"SELECT id FROM {COTACOES} c WHERE c.solicitacao_id = %s ORDER BY id",
                                            (solicitacao_id,))]
     comprador, admin = entrar("usr-comprador-1"), entrar("usr-admin")
 
@@ -91,7 +92,7 @@ def test_escolhas_simultaneas_nas_duas_copias_geram_um_frete_so(entrar, relogio)
     assert set(codigos) <= {200, 409}, codigos
     assert codigos.count(200) <= 1, codigos  # 0 se a rotina de prazos ganhou a corrida
 
-    esperar(lambda: consultar("SELECT status FROM logistica.solicitacao_frete WHERE id = %s",
+    esperar(lambda: consultar("SELECT status FROM public.solicitacao_frete WHERE id = %s",
                               (solicitacao_id,))[0]["status"] == "SELECIONADA", segundos=15)
     relogio(1)
     esperar(lambda: mensagens_do_topico("frete_selecionado", pedido_id), segundos=15,
@@ -100,7 +101,7 @@ def test_escolhas_simultaneas_nas_duas_copias_geram_um_frete_so(entrar, relogio)
     assert consultar("SELECT count(*) AS n FROM logistica.outbox WHERE topico = 'frete_selecionado' AND chave = %s",
                      (pedido_id,))[0]["n"] == 1
     assert len(mensagens_do_topico("frete_selecionado", pedido_id)) == 1
-    assert consultar("SELECT count(*) AS n FROM logistica.entrega WHERE pedido_id = %s",
+    assert consultar(f"SELECT count(*) AS n FROM {ENTREGAS} e WHERE e.pedido_id = %s",
                      (pedido_id,))[0]["n"] == 1
 
 
@@ -162,13 +163,16 @@ def test_cancelamento_antes_do_frete_selecionado_nao_prende_caminhao():
     """
     pedido_id = publicar_pedido()["aggregateId"]
     solicitacao_id = esperar(lambda: solicitacao_cotada(pedido_id), mensagem="solicitação não ficou COTADA")
-    cotacao = consultar("SELECT id, transportadora_id, preco, prazo_dias FROM logistica.cotacao "
-                        "WHERE solicitacao_id = %s ORDER BY preco LIMIT 1", (solicitacao_id,))[0]
+    cotacao = consultar(f"SELECT id, transportadora_id, preco, prazo_dias FROM {COTACOES} c "
+                        "WHERE c.solicitacao_id = %s ORDER BY c.preco LIMIT 1", (solicitacao_id,))[0]
 
+    # Como o grupo de Pedidos: marca o pedido CANCELADO no public e publica o evento (L25).
+    cancelar_no_public([pedido_id])
     publicar("pedido_atualizado", {"pedidoId": pedido_id, "status": "CANCELADO"}, pedido_id)
-    esperar(lambda: consultar("SELECT cancelada FROM transportadoras.solicitacao_recebida WHERE id = %s",
-                              (solicitacao_id,))[0]["cancelada"], segundos=15,
-            mensagem="as transportadoras não registraram o cancelamento")
+    esperar(lambda: consultar("SELECT status FROM public.solicitacao_frete WHERE id = %s",
+                              (solicitacao_id,))[0]["status"] == "CANCELADA", segundos=15,
+            mensagem="a logística não cancelou a solicitação")
+    assert consultar(f"SELECT cancelada FROM {SOLICITACOES_TRP} s WHERE s.id = %s", (solicitacao_id,))[0]["cancelada"]
 
     # O frete_selecionado que saiu antes do cancelamento, mas chegou depois.
     entrega_id = str(uuid.uuid4())
@@ -181,5 +185,3 @@ def test_cancelamento_antes_do_frete_selecionado_nao_prende_caminhao():
     esperar(lambda: consultar("SELECT 1 FROM transportadoras.processed_events WHERE event_id = %s",
                               (atrasado["eventId"],)), segundos=15, mensagem="o frete_selecionado não foi processado")
     assert not consultar("SELECT 1 FROM transportadoras.viagem WHERE entrega_id = %s", (entrega_id,))
-    assert consultar("SELECT status FROM logistica.solicitacao_frete WHERE id = %s",
-                     (solicitacao_id,))[0]["status"] == "CANCELADA"

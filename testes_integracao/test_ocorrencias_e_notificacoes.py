@@ -15,7 +15,7 @@ NOTIFICACOES = "/api/v1/logistica/notificacoes"
 def _entrega_aguardando_coleta(api, comprador) -> tuple[str, str]:
     pedido_id = publicar_pedido()["aggregateId"]
     solicitacao_id = esperar(lambda: consultar(
-        "SELECT id FROM logistica.solicitacao_frete WHERE pedido_id = %s AND status = 'COTADA'", (pedido_id,)),
+        "SELECT id FROM public.solicitacao_frete WHERE pedido_id = %s AND status = 'COTADA'", (pedido_id,)),
         mensagem="solicitação não ficou COTADA")[0]["id"]
     resposta = api.post(f"/api/v1/logistica/solicitacoes/{solicitacao_id}/selecionar-frete",
                         json={"modo": "AUTOMATICO"}, headers={**comprador, "Idempotency-Key": str(uuid.uuid4())})

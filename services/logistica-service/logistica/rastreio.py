@@ -13,6 +13,12 @@ Ordem: o Kafka entrega em ordem os eventos de um mesmo pedido (chave
 pedidoId). Mesmo assim, cada evento traz um número de `sequencia`, e um
 evento com número menor ou igual ao último aplicado é ignorado. Assim, uma
 mensagem repetida ou atrasada nunca faz o caminhão voltar no mapa.
+
+Banco no modelo do grupo de Banco (L25): posição, progresso, última sequência,
+ocorrência e pontualidade não têm coluna. Saem de logistica.evento_rastreio (cada
+evento aplicado vira uma linha) e da data prevista da cotação (consultas.ENTREGAS).
+Aqui só se grava o evento e o que não dá para calcular: status, motorista,
+veículo, rota, coleta, previsão e a hora da entrega.
 """
 
 import logging
@@ -23,9 +29,11 @@ from psycopg.types.json import Jsonb
 
 from comum.db import buscar_um
 from comum.eventos import EventoInvalido, validar_payload
+from comum.ids import exigir_uuid
 from comum.outbox import gravar_evento
 
 from . import SCHEMA, SERVICO
+from .consultas import ENTREGAS
 from .notificacoes import (COMPRADOR, FORNECEDOR, notificar, texto_coleta_realizada, texto_entrega_realizada,
                            texto_motorista_escalado, texto_previsao_atualizada)
 from .servico import Logistica, travar_pedido
@@ -45,13 +53,18 @@ class Rastreio:
 
     async def registrar_rastreio(self, conn: AsyncConnection, envelope: dict) -> str:
         ev = validar_payload("rastreio_atualizado", envelope["payload"])
+        exigir_uuid(ev["pedidoId"], "pedidoId")
+        exigir_uuid(ev["entregaId"], "entregaId")
         # Pedido antes da linha da entrega, na mesma ordem do cancelamento: a viagem recusada pode
         # abrir uma nova rodada, e o cancelamento precisa ver essa rodada (RN-38).
         await travar_pedido(conn, ev["pedidoId"])
-        entrega = await buscar_um(conn, """
-            SELECT e.*, s.comprador_id, s.fornecedor_id, s.correlation_id
-              FROM logistica.entrega e JOIN logistica.solicitacao_frete s ON s.id = e.solicitacao_id
-             WHERE e.id = %s FOR UPDATE OF e
+        await conn.execute("SELECT 1 FROM logistica.entrega WHERE id = %s FOR UPDATE", (ev["entregaId"],))
+        entrega = await buscar_um(conn, f"""
+            SELECT e.*, p.comprador_id, p.fornecedor_id, d.correlation_id
+              FROM {ENTREGAS} e
+              JOIN public.pedido p ON p.id = e.pedido_id
+              JOIN logistica.solicitacao_frete_detalhe d ON d.solicitacao_frete_id = e.solicitacao_id
+             WHERE e.id = %s
         """, (ev["entregaId"],))
         if entrega is None:
             raise EventoInvalido(f"Entrega desconhecida: {ev['entregaId']}")
@@ -73,8 +86,7 @@ class Rastreio:
             VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
         """, (entrega["id"], ev["sequencia"], ev["tipo"], ev["descricao"], posicao.get("lat"), posicao.get("lon"),
               ev.get("progresso"), ev["ocorridoEm"], envelope["eventId"]))
-        await conn.execute("UPDATE logistica.entrega SET ultima_sequencia = %s, atualizado_em = now() WHERE id = %s",
-                           (ev["sequencia"], entrega["id"]))
+        await conn.execute("UPDATE logistica.entrega SET atualizado_em = now() WHERE id = %s", (entrega["id"],))
 
         tratar = {
             "VIAGEM_ALOCADA": self._alocada,
@@ -94,19 +106,16 @@ class Rastreio:
 
     # ------------------------------------------------------------------ cada tipo de evento
     async def _alocada(self, conn: AsyncConnection, entrega: dict, ev: dict) -> None:
-        transportadora = ev.get("transportadora") or {}
+        # Nome e telefone da transportadora vêm de public.empresa (consultas.ENTREGAS).
         await conn.execute("""
             UPDATE logistica.entrega
                SET status = 'AGUARDANDO_COLETA', motorista_nome = %s, motorista_telefone = %s,
                    motorista_cnh_mascarada = %s, veiculo_placa = %s, veiculo_tipo = %s, rota = %s,
-                   coleta_prevista = %s, previsao_chegada = %s, progresso = 0,
-                   posicao_lat = %s, posicao_lon = %s, posicao_em = %s,
-                   transportadora_nome = COALESCE(%s, transportadora_nome), transportadora_telefone = %s
+                   coleta_prevista = %s, previsao_chegada = %s
              WHERE id = %s
         """, (ev["motorista"]["nome"], ev["motorista"].get("telefone"), ev["motorista"].get("cnhMascarada"),
               ev["veiculo"]["placa"], ev["veiculo"]["tipo"], Jsonb(ev["rota"]), ev["coletaPrevista"],
-              ev["previsaoChegada"], ev["posicao"]["lat"], ev["posicao"]["lon"], ev["ocorridoEm"],
-              transportadora.get("nome"), transportadora.get("telefone"), entrega["id"]))
+              ev["previsaoChegada"], entrega["id"]))
         await self._avisar(conn, entrega, (COMPRADOR, FORNECEDOR), "MOTORISTA_ESCALADO",
                            texto_motorista_escalado(entrega["pedido_id"], ev["motorista"]["nome"],
                                                     ev["veiculo"]["placa"], _momento(ev["coletaPrevista"])))
@@ -115,23 +124,16 @@ class Rastreio:
         await self.logistica.trocar_transportadora(conn, entrega)
 
     async def _coletada(self, conn: AsyncConnection, entrega: dict, ev: dict) -> None:
-        await conn.execute("""
-            UPDATE logistica.entrega SET status = 'EM_TRANSITO', coletada_em = %s,
-                   posicao_lat = COALESCE(%s, posicao_lat), posicao_lon = COALESCE(%s, posicao_lon), posicao_em = %s
-             WHERE id = %s
-        """, (ev["ocorridoEm"], (ev.get("posicao") or {}).get("lat"), (ev.get("posicao") or {}).get("lon"),
-              ev["ocorridoEm"], entrega["id"]))
+        await conn.execute("UPDATE logistica.entrega SET status = 'EM_TRANSITO', coletada_em = %s WHERE id = %s",
+                           (ev["ocorridoEm"], entrega["id"]))
         previsao = _momento(ev.get("previsaoChegada")) or entrega["previsao_chegada"]
         await self._avisar(conn, entrega, (COMPRADOR, FORNECEDOR), "COLETA_REALIZADA",
                            texto_coleta_realizada(entrega["pedido_id"], previsao))
 
     async def _posicao(self, conn: AsyncConnection, entrega: dict, ev: dict) -> None:
-        await conn.execute("""
-            UPDATE logistica.entrega
-               SET posicao_lat = %s, posicao_lon = %s, posicao_em = %s, progresso = %s, previsao_chegada = %s
-             WHERE id = %s
-        """, (ev["posicao"]["lat"], ev["posicao"]["lon"], ev["ocorridoEm"], ev["progresso"], ev["previsaoChegada"],
-              entrega["id"]))
+        # Posição e progresso já estão no evento_rastreio gravado acima.
+        await conn.execute("UPDATE logistica.entrega SET previsao_chegada = %s WHERE id = %s",
+                           (ev["previsaoChegada"], entrega["id"]))
 
     async def _previsao(self, conn: AsyncConnection, entrega: dict, ev: dict) -> None:
         await self._posicao(conn, entrega, ev)
@@ -140,31 +142,14 @@ class Rastreio:
                            texto_previsao_atualizada(entrega["pedido_id"], anterior, _momento(ev["previsaoChegada"])))
 
     async def _ocorrencia(self, conn: AsyncConnection, entrega: dict, ev: dict) -> None:
-        await conn.execute("UPDATE logistica.entrega SET com_ocorrencia = TRUE WHERE id = %s", (entrega["id"],))
+        """Nada a gravar: o evento_rastreio do tipo OCORRENCIA já marca a entrega (consultas.ENTREGAS)."""
 
     async def _entregue(self, conn: AsyncConnection, entrega: dict, ev: dict) -> None:
-        await conn.execute("""
-            UPDATE logistica.entrega
-               SET status = 'ENTREGUE', entregue_em = %s, no_prazo = %s, atraso_horas = %s, progresso = 1,
-                   posicao_lat = %s, posicao_lon = %s, posicao_em = %s
-             WHERE id = %s
-        """, (ev["ocorridoEm"], ev["noPrazo"], ev["atrasoHoras"], ev["posicao"]["lat"], ev["posicao"]["lon"],
-              ev["ocorridoEm"], entrega["id"]))
-
-        # Pontualidade da transportadora, usada na comparação e no desempate (arquitetura, seção 9.3).
-        await conn.execute("""
-            INSERT INTO logistica.desempenho_transportadora
-                (transportadora_id, nome, entregas, entregas_no_prazo, atraso_total_horas)
-            VALUES (%s, %s, 1, %s, %s)
-            ON CONFLICT (transportadora_id) DO UPDATE
-               SET nome = COALESCE(EXCLUDED.nome, logistica.desempenho_transportadora.nome),
-                   entregas = logistica.desempenho_transportadora.entregas + 1,
-                   entregas_no_prazo = logistica.desempenho_transportadora.entregas_no_prazo + EXCLUDED.entregas_no_prazo,
-                   atraso_total_horas = logistica.desempenho_transportadora.atraso_total_horas
-                                        + EXCLUDED.atraso_total_horas,
-                   atualizado_em = now()
-        """, (entrega["transportadora_id"], entrega["transportadora_nome"], 1 if ev["noPrazo"] else 0,
-              ev["atrasoHoras"]))
+        # No prazo e atraso não têm coluna: saem de entregue_em e da data prevista da cotação, com a
+        # mesma regra do transportadoras-service (consultas.ENTREGAS). Por isso, a pontualidade da
+        # transportadora (comparação e desempate) também não precisa de tabela (consultas.PONTUALIDADE).
+        await conn.execute("UPDATE logistica.entrega SET status = 'ENTREGUE', entregue_em = %s WHERE id = %s",
+                           (ev["ocorridoEm"], entrega["id"]))
 
         payload = {
             "pedidoId": entrega["pedido_id"],

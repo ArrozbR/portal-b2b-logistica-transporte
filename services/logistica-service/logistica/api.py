@@ -5,6 +5,10 @@
 - Entregas, rastreio, documentos demonstrativos (D21) e ocorrências.
 - Notificações do portal (D22).
 - Relógio do módulo (D18).
+
+Banco no modelo do grupo de Banco (L25): as rotas leem as subconsultas de
+consultas.py (SOLICITACOES, COTACOES, ENTREGAS), que devolvem as mesmas colunas
+de antes. Todo id é UUID: um id que não é UUID responde 404, como um id que não existe.
 """
 
 import hashlib
@@ -22,9 +26,11 @@ from pydantic import BaseModel, Field, StringConstraints, model_validator
 from comum.auth import Usuario, exigir_perfis, usuario_atual
 from comum.db import BancoDeDados, buscar_todos, buscar_um
 from comum.erros import Problema
+from comum.ids import eh_uuid
 from comum.relogio import calcular_agora
 from comum.web import Pagina, paginacao, resposta_paginada
 
+from .consultas import COTACOES, ENTREGAS, PONTUALIDADE, SOLICITACOES
 from .documentos import DocumentoIndisponivel
 from .documentos import gerar as gerar_documento
 from .notificacoes import notificar, texto_ocorrencia
@@ -57,7 +63,7 @@ CAMPOS_ENTREGA_DETALHE = """
     e.motorista_cnh_mascarada, e.veiculo_placa, e.veiculo_tipo, e.coleta_prevista, e.coletada_em,
     e.previsao_chegada, e.prazo_prometido, e.progresso, e.posicao_lat, e.posicao_lon, e.posicao_em,
     e.com_ocorrencia, e.entregue_em, e.no_prazo, e.atraso_horas, e.rota, e.atualizado_em,
-    c.preco AS preco_frete, c.prazo_dias,
+    c.valor_frete AS preco_frete, c.prazo_entrega_dias AS prazo_dias,
     s.produto_nome, s.peso_kg, s.tipo_carga, s.valor_carga, s.comprador_id, s.fornecedor_id,
     s.origem_cidade, s.origem_uf, s.origem_lat, s.origem_lon,
     s.destino_cidade, s.destino_uf, s.destino_lat, s.destino_lon, s.distancia_km
@@ -103,7 +109,12 @@ class MarcacaoDeLeitura(BaseModel):
 
 
 def _filtro_de_visibilidade(usuario: Usuario) -> tuple[str, list]:
-    """Comprador vê as suas; fornecedor vê as dos seus pedidos; admin vê todas."""
+    """Comprador vê as suas; fornecedor vê as dos seus pedidos; admin vê todas.
+
+    Empresa que não é UUID (token no formato antigo do kit) não existe em public.empresa: não vê nada.
+    """
+    if usuario.perfil in ("comprador", "fornecedor") and not eh_uuid(usuario.empresa_id):
+        return "FALSE", []
     if usuario.perfil == "comprador":
         return "comprador_id = %s", [usuario.empresa_id]
     if usuario.perfil == "fornecedor":
@@ -128,6 +139,17 @@ def _nao_encontrada(solicitacao_id: str) -> Problema:
                     f"Não existe solicitação de frete {solicitacao_id} visível para você.")
 
 
+def _entrega_nao_encontrada(entrega_id: str) -> Problema:
+    return Problema(404, "ENTREGA_NAO_ENCONTRADA", "Entrega não encontrada",
+                    f"Não existe entrega {entrega_id} visível para você.")
+
+
+def _solicitacao_existente(solicitacao_id: str) -> None:
+    """Id que não é UUID não existe no banco (todo id é UUID, L25): 404, sem consultar."""
+    if not eh_uuid(solicitacao_id):
+        raise _nao_encontrada(solicitacao_id)
+
+
 def criar_rotas(db: BancoDeDados, logistica: Logistica) -> APIRouter:
     rotas = APIRouter(prefix="/api/v1/logistica")
     leitores = exigir_perfis("comprador", "fornecedor", "admin")
@@ -146,14 +168,17 @@ def criar_rotas(db: BancoDeDados, logistica: Logistica) -> APIRouter:
             condicao += " AND status = %s"
             parametros.append(status)
         if pedido_id:
-            condicao += " AND pedido_id = %s"
-            parametros.append(pedido_id)
+            if eh_uuid(pedido_id):
+                condicao += " AND pedido_id = %s"
+                parametros.append(pedido_id)
+            else:
+                condicao += " AND FALSE"  # todo pedido é UUID (L25)
         async with db.transacao() as conn:
             total = (await buscar_um(
-                conn, f"SELECT count(*) AS total FROM logistica.solicitacao_frete WHERE {condicao}", parametros
+                conn, f"SELECT count(*) AS total FROM {SOLICITACOES} s WHERE {condicao}", parametros
             ))["total"]
             linhas = await buscar_todos(conn, f"""
-                SELECT {CAMPOS_SOLICITACAO} FROM logistica.solicitacao_frete WHERE {condicao}
+                SELECT {CAMPOS_SOLICITACAO} FROM {SOLICITACOES} s WHERE {condicao}
                  ORDER BY aberta_em DESC LIMIT %s OFFSET %s
             """, [*parametros, pagina.size, pagina.offset])
         return resposta_paginada([linha_para_json(l) for l in linhas], pagina, total)
@@ -161,17 +186,18 @@ def criar_rotas(db: BancoDeDados, logistica: Logistica) -> APIRouter:
     @rotas.get("/solicitacoes/{solicitacao_id}", tags=["solicitações de frete"],
                summary="Detalhe da solicitação, com as cotações")
     async def obter_solicitacao(solicitacao_id: str, usuario: Usuario = Depends(leitores)):
+        _solicitacao_existente(solicitacao_id)
         condicao, parametros = _filtro_de_visibilidade(usuario)
         async with db.transacao() as conn:
             solicitacao = await buscar_um(conn, f"""
-                SELECT {CAMPOS_SOLICITACAO} FROM logistica.solicitacao_frete WHERE id = %s AND {condicao}
+                SELECT {CAMPOS_SOLICITACAO} FROM {SOLICITACOES} s WHERE id = %s AND {condicao}
             """, [solicitacao_id, *parametros])
             if solicitacao is None:
                 raise _nao_encontrada(solicitacao_id)
-            cotacoes = await buscar_todos(conn, """
+            cotacoes = await buscar_todos(conn, f"""
                 SELECT id, transportadora_id, transportadora_nome, preco, prazo_dias, data_entrega_prevista,
                        valida_ate, origem_cotacao, observacoes, status, recebida_em
-                  FROM logistica.cotacao WHERE solicitacao_id = %s ORDER BY preco, prazo_dias
+                  FROM {COTACOES} c WHERE solicitacao_id = %s ORDER BY preco, prazo_dias
             """, (solicitacao_id,))
         resposta = linha_para_json(solicitacao)
         resposta["cotacoes"] = [linha_para_json(c) for c in cotacoes]
@@ -196,6 +222,7 @@ def criar_rotas(db: BancoDeDados, logistica: Logistica) -> APIRouter:
         if not idempotency_key:
             raise Problema(400, "IDEMPOTENCY_KEY_AUSENTE", "Cabeçalho obrigatório",
                            "Envie o cabeçalho Idempotency-Key (por exemplo, um UUID gerado pela tela).")
+        _solicitacao_existente(solicitacao_id)
         chave = chave_de_idempotencia(usuario.id, solicitacao_id, idempotency_key)
 
         anterior = await _resposta_guardada(db, chave)
@@ -205,8 +232,10 @@ def criar_rotas(db: BancoDeDados, logistica: Logistica) -> APIRouter:
         criterio = ESCOLHA_COMPRADOR if corpo.cotacaoId else AUTOMATICO
         try:
             async with db.transacao() as conn:
-                dono = await buscar_um(conn, "SELECT comprador_id FROM logistica.solicitacao_frete WHERE id = %s",
-                                       (solicitacao_id,))
+                dono = await buscar_um(conn, """
+                    SELECT p.comprador_id FROM public.solicitacao_frete sf JOIN public.pedido p ON p.id = sf.pedido_id
+                     WHERE sf.id = %s
+                """, (solicitacao_id,))
                 if dono is None or (usuario.perfil == "comprador" and dono["comprador_id"] != usuario.empresa_id):
                     raise _nao_encontrada(solicitacao_id)
                 resposta = await logistica.escolher(conn, solicitacao_id, corpo.cotacaoId, criterio,
@@ -228,19 +257,21 @@ def criar_rotas(db: BancoDeDados, logistica: Logistica) -> APIRouter:
     @rotas.get("/solicitacoes/{solicitacao_id}/comparacao", tags=["solicitações de frete"],
                summary="Cotações lado a lado, com selos e a pontualidade de cada transportadora")
     async def comparar(solicitacao_id: str, usuario: Usuario = Depends(leitores)):
+        _solicitacao_existente(solicitacao_id)
         condicao, parametros = _filtro_de_visibilidade(usuario)
         async with db.transacao() as conn:
             s = await buscar_um(conn, f"""
-                SELECT {CAMPOS_SOLICITACAO} FROM logistica.solicitacao_frete WHERE id = %s AND {condicao}
+                SELECT {CAMPOS_SOLICITACAO} FROM {SOLICITACOES} s WHERE id = %s AND {condicao}
             """, [solicitacao_id, *parametros])
             if s is None:
                 raise _nao_encontrada(solicitacao_id)
-            cotacoes = await buscar_todos(conn, """
+            # Pontualidade calculada das entregas concluídas (consultas.PONTUALIDADE; sem tabela própria, L25).
+            cotacoes = await buscar_todos(conn, f"""
                 SELECT c.id, c.transportadora_id, c.transportadora_nome, c.preco, c.prazo_dias,
                        c.data_entrega_prevista, c.valida_ate, c.origem_cotacao, c.observacoes, c.status, c.recebida_em,
                        d.entregas, d.entregas_no_prazo, d.atraso_total_horas
-                  FROM logistica.cotacao c
-                  LEFT JOIN logistica.desempenho_transportadora d ON d.transportadora_id = c.transportadora_id
+                  FROM {COTACOES} c
+                  LEFT JOIN ({PONTUALIDADE}) d ON d.transportadora_id = c.transportadora_id
                  WHERE c.solicitacao_id = %s ORDER BY c.preco, c.prazo_dias
             """, (solicitacao_id,))
             entrega = await buscar_um(conn, """
@@ -292,28 +323,29 @@ def criar_rotas(db: BancoDeDados, logistica: Logistica) -> APIRouter:
             condicao += " AND e.status <> 'RECUSADA'"
         async with db.transacao() as conn:
             total = (await buscar_um(conn, f"""
-                SELECT count(*) AS n FROM logistica.entrega e
-                  JOIN logistica.solicitacao_frete s ON s.id = e.solicitacao_id WHERE {condicao}
+                SELECT count(*) AS n FROM {ENTREGAS} e
+                  JOIN {SOLICITACOES} s ON s.id = e.solicitacao_id WHERE {condicao}
             """, parametros))["n"]
             linhas = await buscar_todos(conn, f"""
-                SELECT {CAMPOS_ENTREGA_RESUMO} FROM logistica.entrega e
-                  JOIN logistica.solicitacao_frete s ON s.id = e.solicitacao_id
+                SELECT {CAMPOS_ENTREGA_RESUMO} FROM {ENTREGAS} e
+                  JOIN {SOLICITACOES} s ON s.id = e.solicitacao_id
                  WHERE {condicao}
                  ORDER BY e.criado_em DESC LIMIT %s OFFSET %s
             """, [*parametros, pagina.size, pagina.offset])
         return resposta_paginada([linha_para_json(l) for l in linhas], pagina, total)
 
     async def obter_entrega_visivel(conn, entrega_id: str, usuario: Usuario) -> dict:
+        if not eh_uuid(entrega_id):
+            raise _entrega_nao_encontrada(entrega_id)
         condicao, parametros = filtro_entrega(usuario)
         entrega = await buscar_um(conn, f"""
-            SELECT {CAMPOS_ENTREGA_DETALHE} FROM logistica.entrega e
-              JOIN logistica.solicitacao_frete s ON s.id = e.solicitacao_id
-              JOIN logistica.cotacao c ON c.id = e.cotacao_id
+            SELECT {CAMPOS_ENTREGA_DETALHE} FROM {ENTREGAS} e
+              JOIN {SOLICITACOES} s ON s.id = e.solicitacao_id
+              JOIN public.cotacao_frete c ON c.id = e.cotacao_id
              WHERE e.id = %s AND {condicao}
         """, [entrega_id, *parametros])
         if entrega is None:
-            raise Problema(404, "ENTREGA_NAO_ENCONTRADA", "Entrega não encontrada",
-                           f"Não existe entrega {entrega_id} visível para você.")
+            raise _entrega_nao_encontrada(entrega_id)
         return ocultar_dados_do_motorista(entrega, usuario.perfil)
 
     @rotas.get("/entregas/{entrega_id}", tags=["entregas e rastreio"],
@@ -356,15 +388,19 @@ def criar_rotas(db: BancoDeDados, logistica: Logistica) -> APIRouter:
     @rotas.get("/pedidos/{pedido_id}/entrega", tags=["entregas e rastreio"],
                summary="Entrega atual de um pedido (para a tela de pedidos linkar o rastreio)")
     async def entrega_do_pedido(pedido_id: str, usuario: Usuario = Depends(leitores)):
+        sem_entrega = Problema(404, "ENTREGA_NAO_ENCONTRADA", "Entrega não encontrada",
+                               f"O pedido {pedido_id} ainda não tem entrega visível para você.")
+        if not eh_uuid(pedido_id):  # todo pedido é UUID (L25): não existe
+            raise sem_entrega
         condicao, parametros = filtro_entrega(usuario)
         async with db.transacao() as conn:
             linha = await buscar_um(conn, f"""
-                SELECT e.id FROM logistica.entrega e JOIN logistica.solicitacao_frete s ON s.id = e.solicitacao_id
-                 WHERE e.pedido_id = %s AND {condicao} ORDER BY s.rodada DESC, e.tentativa DESC LIMIT 1
+                SELECT e.id FROM logistica.entrega e
+                  JOIN {SOLICITACOES} s ON s.id = e.solicitacao_id
+                 WHERE s.pedido_id = %s AND {condicao} ORDER BY s.aberta_em DESC, e.tentativa DESC LIMIT 1
             """, [pedido_id, *parametros])
             if linha is None:
-                raise Problema(404, "ENTREGA_NAO_ENCONTRADA", "Entrega não encontrada",
-                               f"O pedido {pedido_id} ainda não tem entrega visível para você.")
+                raise sem_entrega
             return linha_para_json(await obter_entrega_visivel(conn, linha["id"], usuario))
 
     # ------------------------------------------------------------------ documentos (D21)
@@ -394,15 +430,13 @@ def criar_rotas(db: BancoDeDados, logistica: Logistica) -> APIRouter:
                 raise Problema(409, "ENTREGA_ENCERRADA", "Entrega encerrada",
                                f"A entrega está {entrega['status']} e não aceita ocorrências.")
             hora = await logistica.relogio.agora(conn)
+            # O pedido sai da entrega; "com ocorrência" sai desta tabela (consultas.ENTREGAS; L25).
             linha = await buscar_um(conn, """
-                INSERT INTO logistica.ocorrencia (id, entrega_id, pedido_id, autor_id, autor_papel, tipo, descricao,
-                                                  ocorrida_em)
-                VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+                INSERT INTO logistica.ocorrencia (id, entrega_id, autor_id, autor_papel, tipo, descricao, ocorrida_em)
+                VALUES (%s, %s, %s, %s, %s, %s, %s)
                 RETURNING id, autor_papel, tipo, descricao, ocorrida_em
-            """, (str(uuid.uuid4()), entrega_id, entrega["pedido_id"], usuario.id, usuario.perfil,
-                  corpo.tipo, corpo.descricao, hora))
-            await conn.execute("UPDATE logistica.entrega SET com_ocorrencia = TRUE, atualizado_em = now() "
-                               "WHERE id = %s", (entrega_id,))
+            """, (str(uuid.uuid4()), entrega_id, usuario.id, usuario.perfil, corpo.tipo, corpo.descricao, hora))
+            await conn.execute("UPDATE logistica.entrega SET atualizado_em = now() WHERE id = %s", (entrega_id,))
             outro = (entrega["fornecedor_id"], "fornecedor") if usuario.perfil == "comprador" \
                 else (entrega["comprador_id"], "comprador")
             await notificar(conn, empresa_id=outro[0], papel=outro[1], tipo="OCORRENCIA",
@@ -428,6 +462,8 @@ def criar_rotas(db: BancoDeDados, logistica: Logistica) -> APIRouter:
         usuario: Usuario = Depends(exigir_perfis("comprador", "fornecedor")),
     ):
         condicao, parametros = "empresa_id = %s AND papel = %s", [usuario.empresa_id, usuario.perfil]
+        if not eh_uuid(usuario.empresa_id):  # empresa fora do public.empresa (token antigo do kit): nada
+            condicao, parametros = "FALSE", []
         async with db.transacao() as conn:
             nao_lidas = (await buscar_um(
                 conn, f"SELECT count(*) AS n FROM logistica.notificacao WHERE {condicao} AND NOT lida", parametros
@@ -447,6 +483,8 @@ def criar_rotas(db: BancoDeDados, logistica: Logistica) -> APIRouter:
     @rotas.post("/notificacoes/marcar-todas-lidas", tags=["notificações"],
                 summary="Marca como lidas todas as notificações do usuário")
     async def marcar_todas_lidas(usuario: Usuario = Depends(exigir_perfis("comprador", "fornecedor"))):
+        if not eh_uuid(usuario.empresa_id):
+            return {"marcadas": 0, "naoLidas": 0}
         async with db.transacao() as conn:
             resultado = await conn.execute("""
                 UPDATE logistica.notificacao SET lida = TRUE
@@ -457,6 +495,9 @@ def criar_rotas(db: BancoDeDados, logistica: Logistica) -> APIRouter:
     @rotas.patch("/notificacoes/{notificacao_id}", tags=["notificações"], summary="Marca como lida ou não lida")
     async def marcar_notificacao(notificacao_id: str, corpo: MarcacaoDeLeitura,
                                  usuario: Usuario = Depends(exigir_perfis("comprador", "fornecedor"))):
+        if not (eh_uuid(notificacao_id) and eh_uuid(usuario.empresa_id)):
+            raise Problema(404, "NOTIFICACAO_NAO_ENCONTRADA", "Notificação não encontrada",
+                           f"Não existe notificação {notificacao_id} para você.")
         async with db.transacao() as conn:
             linha = await buscar_um(conn, """
                 UPDATE logistica.notificacao SET lida = %s

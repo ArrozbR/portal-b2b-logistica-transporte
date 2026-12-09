@@ -15,12 +15,19 @@ Uso:
 
 from contextlib import asynccontextmanager
 
+import psycopg
 from psycopg import AsyncConnection
 from psycopg.conninfo import make_conninfo
 from psycopg.rows import dict_row
+from psycopg.types.string import TextLoader
 from psycopg_pool import AsyncConnectionPool
 
 from . import config
+
+# No banco do grupo de Banco (BDSD), os ids são UUID (L25). Lidos como texto, eles se
+# comparam com os ids do token e dos eventos e vão direto para o JSON. Para gravar, um
+# texto em formato de UUID já serve: o Postgres converte sozinho.
+psycopg.adapters.register_loader("uuid", TextLoader)
 
 
 def conninfo_do_ambiente() -> str:

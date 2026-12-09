@@ -1,13 +1,23 @@
 """Empresa com escopo CARRIER no Identity-Service vira transportadora real (D28).
 
 O evento é publicado no formato do Identity-Service (EventOutbox.cs): envelope do kit,
-payload em camelCase com cópia em snake_case, e os campos repetidos na raiz.
+payload em camelCase com cópia em snake_case, e os campos repetidos na raiz. Como o
+Identity-Service, o teste grava a empresa em public.empresa antes de publicar (L25).
 """
 
 import asyncio
 import uuid
 
-from apoio import _publicar, consultar, esperar
+import random
+
+from apoio import TRANSPORTADORAS, _publicar, consultar, esperar, executar
+
+
+def gravar_empresa(tenant_id: str, nome: str) -> None:
+    """O que o Identity-Service grava em public.empresa antes de publicar o empresa_cadastrada."""
+    cnpj = "".join(random.choice("0123456789") for _ in range(14))
+    executar("INSERT INTO public.empresa (id, razao_social, cnpj, email, senha_hash) VALUES (%s, %s, %s, %s, %s)",
+             (tenant_id, nome, cnpj, f"it-{tenant_id}@demo.grupo5", "sem-login-local"))
 
 
 def evento_da_autenticacao(tenant_id: str, nome: str, escopos: list[str]) -> dict:
@@ -22,7 +32,7 @@ def evento_da_autenticacao(tenant_id: str, nome: str, escopos: list[str]) -> dic
 
 
 def transportadora(tenant_id: str) -> dict | None:
-    linhas = consultar("SELECT t.nome, t.simulada, r.km_por_dia FROM transportadoras.transportadora t "
+    linhas = consultar(f"SELECT t.nome, t.simulada, r.km_por_dia FROM {TRANSPORTADORAS} t "
                        "JOIN transportadoras.regra_cotacao r ON r.transportadora_id = t.id WHERE t.empresa_id = %s",
                        (tenant_id,))
     return linhas[0] if linhas else None
@@ -30,6 +40,7 @@ def transportadora(tenant_id: str) -> dict | None:
 
 def test_empresa_transportadora_do_identity_service_vira_transportadora_real(api):
     tenant_id = str(uuid.uuid4())
+    gravar_empresa(tenant_id, "Transportes IT Ltda")
     asyncio.run(_publicar("empresa_cadastrada", evento_da_autenticacao(tenant_id, "Transportes IT Ltda", ["CARRIER"])))
     criada = esperar(lambda: transportadora(tenant_id), mensagem="transportadora não foi criada")
     assert criada["nome"] == "Transportes IT Ltda" and criada["simulada"] is False and criada["km_por_dia"] == 600
@@ -43,6 +54,7 @@ def test_empresa_transportadora_do_identity_service_vira_transportadora_real(api
 
 def test_empresa_sem_escopo_carrier_nao_vira_transportadora():
     tenant_id = str(uuid.uuid4())
+    gravar_empresa(tenant_id, "Compradora IT")
     evento = evento_da_autenticacao(tenant_id, "Compradora IT", ["BUYER", "TENANT_ADMIN"])
     asyncio.run(_publicar("empresa_cadastrada", evento))
     esperar(lambda: consultar("SELECT 1 FROM transportadoras.processed_events WHERE event_id = %s",

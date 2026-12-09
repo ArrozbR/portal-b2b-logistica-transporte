@@ -5,8 +5,10 @@
 FROM postgres:16.4
 
 COPY infra/postgres/*.sh /docker-entrypoint-initdb.d/
+# Tabelas do public iguais às da AWS (grupo de Banco) e dados de demonstração dos outros grupos.
+COPY infra/postgres/public/ /public/
 COPY services/logistica-service/migracoes/ /migracoes/logistica/
 COPY services/transportadoras-service/migracoes/ /migracoes/transportadoras/
 
 # Garante quebra de linha LF mesmo se o arquivo veio do Windows com CRLF.
-RUN sed -i 's/\r$//' /docker-entrypoint-initdb.d/*.sh /migracoes/*/*.sql
+RUN sed -i 's/\r$//' /docker-entrypoint-initdb.d/*.sh /public/*.sql /migracoes/*/*.sql

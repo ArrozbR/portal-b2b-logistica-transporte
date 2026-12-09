@@ -65,6 +65,7 @@ services:
       PORTAL_DDL_SENHA: ${PORTAL_DDL_SENHA:-dev-ddl}
       SVC_LOGISTICA_SENHA: ${SVC_LOGISTICA_SENHA:-dev-logistica}
       SVC_TRANSPORTADORAS_SENHA: ${SVC_TRANSPORTADORAS_SENHA:-dev-transportadoras}
+      SVC_PEDIDOS_SENHA: ${SVC_PEDIDOS_SENHA:-dev-pedidos}
     ports:
       - "15432:5432"
     volumes:
@@ -171,6 +172,13 @@ services:
     restart: unless-stopped
     environment:
       KAFKA_BOOTSTRAP_SERVERS: redpanda:9092
+      # Grava o pedido em public.pedido antes de publicar o evento, como o grupo de Pedidos (L25).
+      SERVICE_NAME: pedidos-falso
+      DB_HOST: postgres
+      DB_PORT: "5432"
+      DB_NAME: portal_b2b
+      DB_USER: svc_pedidos
+      DB_PASSWORD: ${SVC_PEDIDOS_SENHA:-dev-pedidos}
       # Só o administrador cria pedidos: valida o token como os nossos serviços.
       JWT_ALGORITHM: ${JWT_ALGORITHM:-RS256}
       AUTH_JWKS_URL: ${AUTH_JWKS_URL:-http://usuarios-falso:8101/.well-known/jwks.json}

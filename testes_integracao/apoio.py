@@ -2,12 +2,19 @@
 
 Os testes conferem o resultado onde ele realmente fica: nas tabelas do banco
 e nos tópicos do Kafka, não só na resposta da API.
+
+Banco no modelo do grupo de Banco (L25): os testes consultam as mesmas subconsultas
+que os serviços usam (consultas.py de cada um), expostas aqui com os nomes das
+tabelas antigas: SOLICITACOES, COTACOES e ENTREGAS (logística) e SOLICITACOES_TRP,
+COTACOES_TRP, VIAGENS e TRANSPORTADORAS (transportadoras). Todo id é UUID; os
+pedidos dos testes começam com 7e57e57e ("teste"), no lugar do antigo prefixo ped-it-.
 """
 
 import asyncio
 import json
 import os
 import subprocess
+import sys
 import time
 import uuid
 from pathlib import Path
@@ -17,9 +24,27 @@ import psycopg
 from aiokafka import AIOKafkaConsumer, AIOKafkaProducer, TopicPartition
 from psycopg.rows import dict_row
 
+import comum.db  # noqa: F401  (UUID do banco lido como texto, como nos serviços)
+from comum.demonstracao import EMPRESA_COMPRADOR, EMPRESA_FORNECEDOR
 from comum.eventos import montar_envelope
+from comum.ferramentas.pedido_no_public import comando_de_cancelamento, comandos, id_do_produto
 
 RAIZ = Path(__file__).resolve().parent.parent
+for _servico in ("logistica-service", "transportadoras-service"):
+    sys.path.insert(0, str(RAIZ / "services" / _servico))
+
+from logistica import consultas as _logistica  # noqa: E402
+from transportadoras import consultas as _transportadoras  # noqa: E402
+
+# As tabelas antigas, como subconsultas com as mesmas colunas (use sempre com um apelido: FROM {SOLICITACOES} s).
+SOLICITACOES = _logistica.SOLICITACOES
+COTACOES = _logistica.COTACOES
+ENTREGAS = _logistica.ENTREGAS
+PONTUALIDADE = _logistica.PONTUALIDADE
+SOLICITACOES_TRP = _transportadoras.SOLICITACOES
+COTACOES_TRP = _transportadoras.COTACOES
+VIAGENS = _transportadoras.VIAGENS
+TRANSPORTADORAS = _transportadoras.TRANSPORTADORAS
 PORTAL = "http://localhost:8088"
 COPIAS_LOGISTICA = ("http://localhost:8108", "http://localhost:8118")
 COPIAS_TRANSPORTADORAS = ("http://localhost:8109", "http://localhost:8119")
@@ -52,6 +77,43 @@ def consultar(sql: str, parametros: tuple | dict = ()) -> list[dict]:
 def executar(sql: str, parametros: tuple = ()) -> None:
     with psycopg.connect(CONNINFO, autocommit=True) as conn:
         conn.execute(sql, parametros)
+
+
+# ------------------------------------------------------------------ papel do grupo de Pedidos no public (L25)
+
+PREFIXO_DE_TESTE = "7e57e57e"
+
+
+def novo_pedido_id() -> str:
+    """UUID com o prefixo dos testes, para a limpeza achar os pedidos que eles criaram."""
+    return PREFIXO_DE_TESTE + str(uuid.uuid4())[8:]
+
+
+def pedido_de_teste(pedido_id: str | None = None, **mudancas) -> dict:
+    """Payload de um pedido_criado (soja de Sorriso/MT para Santos/SP), com as mudanças pedidas."""
+    payload = {
+        "pedidoId": pedido_id or novo_pedido_id(), "compradorId": EMPRESA_COMPRADOR,
+        "fornecedorId": EMPRESA_FORNECEDOR, "negociacaoId": str(uuid.uuid4()),
+        "fornecimentoId": str(uuid.uuid4()), "produtoNome": "Soja em grão", "quantidade": 24000, "unidade": "KG",
+        "pesoKg": 24000, "tipoTransporte": "GRANEL", "valorTotal": 192000.0,
+        "origem": {"cidade": "Sorriso", "uf": "MT"}, "destino": {"cidade": "Santos", "uf": "SP"},
+        **mudancas,
+    }
+    payload.setdefault("produtoId", id_do_produto(payload["produtoNome"], payload["tipoTransporte"]))
+    return payload
+
+
+def gravar_no_public(payload: dict) -> None:
+    """Grava o pedido em public.pedido, como o grupo de Pedidos faz antes de publicar o evento."""
+    with psycopg.connect(CONNINFO) as conn:
+        for sql, parametros in comandos(payload):
+            conn.execute(sql, parametros)
+
+
+def cancelar_no_public(pedido_ids: list[str]) -> None:
+    with psycopg.connect(CONNINFO) as conn:
+        for pedido_id in pedido_ids:
+            conn.execute(*comando_de_cancelamento(pedido_id))
 
 
 # ------------------------------------------------------------------ Kafka
@@ -95,15 +157,15 @@ def publicar(topico: str, payload: dict, chave: str) -> dict:
 
 
 def publicar_pedido(pedido_id: str | None = None, vezes: int = 1, **mudancas) -> dict:
-    """Publica um pedido_criado (o MESMO evento `vezes` vezes) e devolve o envelope."""
-    pedido_id = pedido_id or f"ped-it-{uuid.uuid4().hex[:8]}"
-    payload = {
-        "pedidoId": pedido_id, "compradorId": "emp-comprador-1", "fornecedorId": "emp-fornecedor-1",
-        "produtoId": "prod-soja", "fornecimentoId": "forn-soja-1", "produtoNome": "Soja em grão", "quantidade": 24000, "unidade": "KG",
-        "pesoKg": 24000, "tipoTransporte": "GRANEL", "valorTotal": 192000.0,
-        "origem": {"cidade": "Sorriso", "uf": "MT"}, "destino": {"cidade": "Santos", "uf": "SP"},
-        **mudancas,
-    }
+    """Publica um pedido_criado (o MESMO evento `vezes` vezes) e devolve o envelope.
+
+    Antes, grava o pedido em public.pedido, como o grupo de Pedidos (L25). O pedido de leilão
+    (sem comprador ou destino) só vai para o public no fechamento: use gravar_no_public.
+    """
+    payload = pedido_de_teste(pedido_id, **mudancas)
+    pedido_id = payload["pedidoId"]
+    if payload.get("compradorId") and payload.get("destino"):
+        gravar_no_public(payload)
     envelope = montar_envelope("pedido_criado", "testes-integracao", pedido_id, payload)
     asyncio.run(_publicar("pedido_criado", envelope, vezes))
     return envelope
@@ -140,20 +202,20 @@ def mensagens_do_topico(topico: str, chave: str | None = None) -> list[dict]:
 
 # ------------------------------------------------------------------ limpeza entre testes
 
-PEDIDO_DE_TESTE = "ped-it-%"
+PEDIDO_DE_TESTE = PREFIXO_DE_TESTE + "-%"
 
 
 def pedidos_de_teste_em_aberto() -> list[str]:
     """Pedidos dos testes com cotação ou entrega ainda em andamento."""
     return [r["pedido_id"] for r in consultar("""
-        SELECT pedido_id FROM logistica.solicitacao_frete
-         WHERE pedido_id LIKE %(p)s AND status IN ('ABERTA', 'COTADA', 'SEM_COTACAO')
+        SELECT sf.pedido_id::text AS pedido_id FROM public.solicitacao_frete sf
+         WHERE sf.pedido_id::text LIKE %(p)s AND sf.status IN ('ABERTA', 'COTADA', 'SEM_COTACAO')
         UNION
-        SELECT pedido_id FROM logistica.entrega
-         WHERE pedido_id LIKE %(p)s AND status IN ('AGUARDANDO_ALOCACAO', 'AGUARDANDO_COLETA', 'EM_TRANSITO')
+        SELECT sf.pedido_id::text FROM logistica.entrega e JOIN public.solicitacao_frete sf ON sf.id = e.solicitacao_id
+         WHERE sf.pedido_id::text LIKE %(p)s AND e.status IN ('AGUARDANDO_ALOCACAO', 'AGUARDANDO_COLETA', 'EM_TRANSITO')
         UNION
-        SELECT pedido_id FROM transportadoras.viagem
-         WHERE pedido_id LIKE %(p)s AND status IN ('AGENDADA', 'EM_TRANSITO')
+        SELECT sf.pedido_id::text FROM transportadoras.viagem v JOIN public.solicitacao_frete sf ON sf.id = v.solicitacao_id
+         WHERE sf.pedido_id::text LIKE %(p)s AND v.status IN ('AGENDADA', 'EM_TRANSITO')
     """, {"p": PEDIDO_DE_TESTE})]
 
 
@@ -167,6 +229,7 @@ def limpar_pedidos_de_teste() -> None:
     abertos = pedidos_de_teste_em_aberto()
     if not abertos:
         return
+    cancelar_no_public(abertos)
     asyncio.run(_publicar("pedido_atualizado", [
         montar_envelope("pedido_atualizado", "testes-integracao", p, {"pedidoId": p, "status": "CANCELADO"})
         for p in abertos]))

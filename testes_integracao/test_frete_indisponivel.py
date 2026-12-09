@@ -9,11 +9,11 @@ prazo de 12 h vence, sai o frete_indisponivel e a rodada 2 abre na mesma hora.
 
 import time
 
-from apoio import consultar, esperar, publicar_pedido
+from apoio import SOLICITACOES, consultar, esperar, publicar_pedido
 
 
 def rodadas(pedido_id: str) -> list[dict]:
-    return consultar("SELECT id, rodada, status FROM logistica.solicitacao_frete WHERE pedido_id = %s ORDER BY rodada",
+    return consultar(f"SELECT id, rodada, status FROM {SOLICITACOES} s WHERE s.pedido_id = %s ORDER BY rodada",
                      (pedido_id,))
 
 

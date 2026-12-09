@@ -4,6 +4,9 @@ Substitui o grupo de Pedidos nos testes e, se preciso, na apresentação. O
 payload é validado contra o mesmo JSON Schema que a logística usa, então um
 pedido que este script aceita é um pedido que o serviço aceita.
 
+Antes de publicar, grava o pedido em public.pedido, como o grupo de Pedidos faz
+na AWS (L25; ver pedido_no_public.py). Usa o banco do contêiner (DB_*).
+
 Exemplos (de dentro de um contêiner do projeto):
 
     python -m comum.ferramentas.publicar_pedido_falso
@@ -19,8 +22,12 @@ import sys
 import uuid
 
 from aiokafka import AIOKafkaProducer
+from psycopg import AsyncConnection
 
+from comum.db import conninfo_do_ambiente
+from comum.demonstracao import EMPRESA_COMPRADOR, EMPRESA_FORNECEDOR
 from comum.eventos import erros_do_payload, montar_envelope
+from comum.ferramentas.pedido_no_public import comandos, id_do_produto
 from comum.kafka import conexao
 
 
@@ -32,16 +39,19 @@ def _local(texto: str) -> dict:
 
 
 def montar_pedido(*, origem: dict, destino: dict, tipo: str, peso: float, produto: str, valor: float,
-                  produto_id: str = "prod-teste", comprador: str = "emp-comprador-1",
-                  fornecedor: str = "emp-fornecedor-1", pedido_id: str | None = None) -> dict:
-    """Payload do pedido_criado. Também usado pela rota do pedidos-falso (botão do admin)."""
+                  produto_id: str | None = None, comprador: str = EMPRESA_COMPRADOR,
+                  fornecedor: str = EMPRESA_FORNECEDOR, pedido_id: str | None = None) -> dict:
+    """Payload do pedido_criado. Também usado pela rota do pedidos-falso (botão do admin).
+
+    Todos os ids são UUID, como no banco do grupo de Banco (L25).
+    """
     return {
-        "pedidoId": pedido_id or f"ped-{uuid.uuid4().hex[:8]}",
-        "negociacaoId": f"neg-{uuid.uuid4().hex[:8]}",
+        "pedidoId": pedido_id or str(uuid.uuid4()),
+        "negociacaoId": str(uuid.uuid4()),
         "compradorId": comprador,
         "fornecedorId": fornecedor,
-        "produtoId": produto_id,
-        "fornecimentoId": f"forn-{uuid.uuid4().hex[:8]}",  # pedido do grupo de Fornecimento e Produtos
+        "produtoId": produto_id or id_do_produto(produto, tipo),
+        "fornecimentoId": str(uuid.uuid4()),  # oferta do grupo de Fornecimento e Produtos
         "produtoNome": produto,
         "quantidade": peso,
         "unidade": "KG",
@@ -60,7 +70,15 @@ def montar_payload(args: argparse.Namespace) -> dict:
                          comprador=args.comprador, fornecedor=args.fornecedor, pedido_id=args.pedido_id)
 
 
+async def gravar_no_public(pedido: dict) -> None:
+    """Grava o pedido em public.pedido, como o grupo de Pedidos (L25)."""
+    async with await AsyncConnection.connect(conninfo_do_ambiente()) as conn:
+        for sql, parametros in comandos(pedido):
+            await conn.execute(sql, parametros)
+
+
 async def publicar(envelope: dict, repetir: int) -> None:
+    await gravar_no_public(envelope["payload"])
     produtor = AIOKafkaProducer(**conexao(), acks="all", enable_idempotence=True)
     await produtor.start()
     try:
@@ -79,10 +97,10 @@ def main() -> None:
     parser.add_argument("--tipo", default="GRANEL", choices=["GRANEL", "REFRIGERADO", "CARGA_SECA", "PERIGOSO"])
     parser.add_argument("--peso", type=float, default=24000, help="peso em kg")
     parser.add_argument("--produto", default="Soja em grão")
-    parser.add_argument("--produto-id", default="prod-soja")
+    parser.add_argument("--produto-id", help="padrão: o produto de demonstração do tipo (UUID)")
     parser.add_argument("--valor", type=float, default=192000.0, help="valor da carga em R$")
-    parser.add_argument("--comprador", default="emp-comprador-1")
-    parser.add_argument("--fornecedor", default="emp-fornecedor-1")
+    parser.add_argument("--comprador", default=EMPRESA_COMPRADOR, help="id da empresa (UUID)")
+    parser.add_argument("--fornecedor", default=EMPRESA_FORNECEDOR, help="id da empresa (UUID)")
     parser.add_argument("--repetir", type=int, default=1, help="publica o MESMO evento N vezes")
     args = parser.parse_args()
 

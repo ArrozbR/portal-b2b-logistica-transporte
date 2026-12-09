@@ -73,7 +73,14 @@ export function setup() {
   if (Number(relogio.json('fator')) !== 1) {
     fail(`Relógio do módulo em ${relogio.json('fator')}x: volte para 1x pela tela (admin) antes de rodar.`);
   }
-  return { admin, comprador, rodada: `${Date.now().toString(36)}` };
+  // Rodada: 4 dígitos hexadecimais, para o id do pedido ser um UUID (o banco do grupo de Banco só aceita UUID, L25).
+  return { admin, comprador, rodada: (Date.now() % 0x10000).toString(16).padStart(4, '0') };
+}
+
+// Id do pedido: UUID com o prefixo c4a6e000 ("carga"), a rodada e o número da iteração. Assim os pedidos
+// do teste de carga são fáceis de achar no banco, como o antigo prefixo ped-k6-.
+function idDoPedido(rodada, iteracao) {
+  return `c4a6e000-${rodada}-4000-8000-${iteracao.toString(16).padStart(12, '0')}`;
 }
 
 const json = (token, extras = {}) => ({ headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', ...extras } });
@@ -135,7 +142,7 @@ function acompanhar(dados, pedidoId, inicio) {
 }
 
 export default function (dados) {
-  const pedidoId = `ped-k6-${dados.rodada}-${exec.scenario.iterationInTest}`;
+  const pedidoId = idDoPedido(dados.rodada, exec.scenario.iterationInTest);
 
   // 1. Pedido de teste (papel do grupo de Pedidos).
   const inicio = Date.now();

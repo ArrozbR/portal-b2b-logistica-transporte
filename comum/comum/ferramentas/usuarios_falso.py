@@ -45,6 +45,7 @@ from pydantic import BaseModel, Field
 
 from comum import config
 from comum.auth import ADMIN_DA_PLATAFORMA, AUDIENCIA_PADRAO, EMISSOR_PADRAO, ESCOPOS, PERFIS, algoritmo
+from comum.demonstracao import EMPRESA_COMPRADOR, EMPRESA_FORNECEDOR, EMPRESA_PORTAL, TRANSPORTADORAS
 from comum.erros import Problema, registrar_tratadores
 
 # O kit usa 15 min; aqui são 8 h para a demonstração não expirar no meio.
@@ -52,15 +53,15 @@ VALIDADE_SEGUNDOS = 8 * 3600
 
 USUARIOS = [
     {"id": "usr-comprador-1", "nome": "João Silva", "perfil": "comprador", "email": "comprador@demo.grupo5",
-     "empresaId": "emp-comprador-1", "empresaNome": "AgroBrasil Compras"},
+     "empresaId": EMPRESA_COMPRADOR, "empresaNome": "AgroBrasil Compras"},
     {"id": "usr-fornecedor-1", "nome": "Maria Souza", "perfil": "fornecedor", "email": "fornecedor@demo.grupo5",
-     "empresaId": "emp-fornecedor-1", "empresaNome": "Fazenda Boa Safra"},
+     "empresaId": EMPRESA_FORNECEDOR, "empresaNome": "Fazenda Boa Safra"},
     {"id": "usr-transp-rodovia", "nome": "Rafael Moreira", "perfil": "transportadora", "email": "rodovia@demo.grupo5",
-     "empresaId": "emp-transp-rodovia", "empresaNome": "Rodovia Sul Transportes"},
+     "empresaId": TRANSPORTADORAS["rodovia"], "empresaNome": "Rodovia Sul Transportes"},
     {"id": "usr-transp-expressa", "nome": "Carla Expressa", "perfil": "transportadora", "email": "expressa@demo.grupo5",
-     "empresaId": "emp-transp-expressa", "empresaNome": "Expressa Cargas Rápidas"},
+     "empresaId": TRANSPORTADORAS["expressa"], "empresaNome": "Expressa Cargas Rápidas"},
     {"id": "usr-admin", "nome": "Administrador", "perfil": "admin", "email": "admin@demo.grupo5",
-     "empresaId": "emp-portal", "empresaNome": "Portal B2B"},
+     "empresaId": EMPRESA_PORTAL, "empresaNome": "Portal B2B"},
 ]
 SENHA_DEMONSTRACAO = "demo"
 
@@ -111,7 +112,7 @@ class PedidoDeLogin(BaseModel):
 
 class PedidoDeToken(BaseModel):
     perfil: str = Field(..., description="comprador, fornecedor, transportadora ou admin")
-    empresaId: str = "emp-comprador-1"
+    empresaId: str = EMPRESA_COMPRADOR
     usuarioId: str | None = None
     minutos: int = Field(15, ge=1, le=24 * 60)
 

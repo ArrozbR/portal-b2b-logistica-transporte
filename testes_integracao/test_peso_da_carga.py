@@ -8,22 +8,23 @@ contrato vai direto para a DLT (ESP-LOG-001, RN-01).
 
 from decimal import Decimal
 
-from apoio import consultar, esperar, mensagens_do_topico, publicar_pedido
+from apoio import COTACOES, SOLICITACOES_TRP, consultar, esperar, mensagens_do_topico, publicar_pedido
 
 
 def test_pedido_de_um_grama_abre_o_frete_com_o_peso_exato():
     pedido_id = publicar_pedido(pesoKg=0.001)["aggregateId"]
     solicitacao = esperar(lambda: consultar(
-        "SELECT id, peso_kg FROM logistica.solicitacao_frete WHERE pedido_id = %s", (pedido_id,)),
+        "SELECT sf.id, d.peso_kg FROM public.solicitacao_frete sf JOIN logistica.solicitacao_frete_detalhe d "
+        "ON d.solicitacao_frete_id = sf.id WHERE sf.pedido_id = %s", (pedido_id,)),
         mensagem="a solicitação de 0,001 kg não foi aberta")[0]
     assert solicitacao["peso_kg"] == Decimal("0.001")
 
     # A transportadora recebe o mesmo peso e cota (o preço tem um mínimo, então nunca sai zero).
     recebida = esperar(lambda: consultar(
-        "SELECT peso_kg FROM transportadoras.solicitacao_recebida WHERE id = %s", (solicitacao["id"],)),
+        f"SELECT peso_kg FROM {SOLICITACOES_TRP} s WHERE s.id = %s", (solicitacao["id"],)),
         mensagem="a transportadora não recebeu a solicitação")[0]
     assert recebida["peso_kg"] == Decimal("0.001")
-    esperar(lambda: consultar("SELECT 1 FROM logistica.cotacao WHERE solicitacao_id = %s", (solicitacao["id"],)),
+    esperar(lambda: consultar(f"SELECT 1 FROM {COTACOES} c WHERE c.solicitacao_id = %s", (solicitacao["id"],)),
             mensagem="ninguém cotou a carga de 0,001 kg")
 
 
@@ -36,4 +37,4 @@ def test_peso_com_mais_de_tres_casas_vai_direto_para_a_dlt():
     erro = na_dlt[0]["payload"]
     assert "pesoKg" in erro["error"]
     assert erro["failedAtAttempt"] == 1  # direto, sem as 3 tentativas
-    assert consultar("SELECT 1 FROM logistica.solicitacao_frete WHERE pedido_id = %s", (pedido_id,)) == []
+    assert consultar("SELECT 1 FROM public.solicitacao_frete WHERE pedido_id = %s", (pedido_id,)) == []

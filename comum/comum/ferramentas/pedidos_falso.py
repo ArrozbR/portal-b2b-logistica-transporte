@@ -21,11 +21,16 @@ Também cancela um pedido (`POST /api/v1/pedidos-falso/pedidos/{id}/cancelamento
 publica `pedido_atualizado` CANCELADO), o que o teste de carga de escrita usa
 para limpar o que criou.
 
+Como o pedidos-service real, grava o pedido em `public.pedido` ANTES de publicar o
+evento (L25): no banco do grupo de Banco, a solicitação de frete aponta para ele.
+O cancelamento muda `public.pedido.status` para CANCELADO. Todos os ids são UUID.
+
 Pedido de leilão (D26): com `"leilao": true`, o `pedido_criado` sai sem comprador
 nem destino, como o professor definiu (o pedido nasce na abertura do leilão), e
 o leilão fecha sozinho `fechamentoEmSegundos` depois, num `pedido_atualizado`
 com comprador e destino. `POST /api/v1/pedidos-falso/pedidos/{id}/fechamento`
-fecha na hora. O status do fechamento (`LEILAO_FECHADO`) é provisório.
+fecha na hora. O pedido de leilão só vai para `public.pedido` no fechamento, quando
+ganha o comprador (como no pedidos-service real).
 
 As rotas são só do administrador da plataforma. O status dos pedidos fica
 só em memória e cada mudança vai para o log. Desligue o serviço quando o
@@ -38,16 +43,20 @@ import asyncio
 import json
 import logging
 from contextlib import asynccontextmanager
-from typing import Literal
+from typing import Annotated, Literal
 
 from aiokafka import AIOKafkaConsumer
 from fastapi import Depends, FastAPI
+from fastapi import Path as Caminho
 from pydantic import BaseModel, Field
 
 from comum import config
 from comum.auth import Usuario, exigir_perfis
+from comum.db import BancoDeDados, conninfo_do_ambiente
+from comum.demonstracao import EMPRESA_COMPRADOR, EMPRESA_FORNECEDOR
 from comum.erros import Problema, registrar_tratadores
 from comum.eventos import erros_do_payload, montar_envelope
+from comum.ferramentas.pedido_no_public import comando_de_cancelamento, comandos
 from comum.ferramentas.publicar_pedido_falso import montar_pedido
 from comum.geo import buscar_cidade, cidades
 from comum.kafka import conexao, iniciar_produtor
@@ -64,9 +73,32 @@ TRANSICOES = {
     "frete_indisponivel": "AGUARDANDO_FRETE",  # não cancela: a venda já foi concluída (D27)
 }
 
+UUID = r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+
 # Status de cada pedido (só em memória; é uma ferramenta de desenvolvimento).
 status: dict[str, str] = {}
+# Pedido de leilão completo (com o comprador e o destino do fechamento), até ir para o public.
+leiloes: dict[str, dict] = {}
 kafka: dict = {}
+banco: dict = {}
+
+
+async def gravar_no_public(pedido: dict) -> None:
+    """Grava o pedido em public.pedido, como o pedidos-service (L25)."""
+    try:
+        async with banco["db"].transacao() as conn:
+            for sql, parametros in comandos(pedido):
+                await conn.execute(sql, parametros)
+    except Exception as exc:
+        log.warning("Falha ao gravar o pedido no public", extra={"dados": {"pedidoId": pedido["pedidoId"],
+                                                                           "erro": str(exc)}})
+        raise Problema(503, "BANCO_INDISPONIVEL", "Banco indisponível",
+                       f"Não foi possível gravar o pedido em public.pedido: {exc}")
+
+
+async def cancelar_no_public(pedido_id: str) -> None:
+    async with banco["db"].transacao() as conn:
+        await conn.execute(*comando_de_cancelamento(pedido_id))
 
 
 async def publicar(topico: str, envelope: dict) -> None:
@@ -124,6 +156,8 @@ async def escutar(produtor) -> None:
 @asynccontextmanager
 async def ciclo_de_vida(_: FastAPI):
     configurar_logs(SERVICO, config.texto("LOG_LEVEL", "INFO"))
+    banco["db"] = BancoDeDados(conninfo_do_ambiente(), max_conexoes=2)
+    await banco["db"].abrir()
     kafka["produtor"] = await iniciar_produtor(SERVICO)
     tarefa = asyncio.create_task(escutar(kafka["produtor"]))
     try:
@@ -131,6 +165,7 @@ async def ciclo_de_vida(_: FastAPI):
     finally:
         tarefa.cancel()
         await kafka.pop("produtor").stop()
+        await banco.pop("db").fechar()
 
 
 app = FastAPI(title="Pedidos falso (somente desenvolvimento)", version="0.2.0", lifespan=ciclo_de_vida)
@@ -151,17 +186,16 @@ class NovoPedido(BaseModel):
     pesoKg: float = Field(24000, gt=0, le=100_000)
     produtoNome: str = Field("Soja em grão", min_length=1, max_length=120)
     valorTotal: float = Field(192000, ge=0, le=100_000_000)
-    compradorId: str = Field("emp-comprador-1", min_length=1, max_length=64)
-    fornecedorId: str = Field("emp-fornecedor-1", min_length=1, max_length=64)
-    pedidoId: str | None = Field(None, pattern=r"^[A-Za-z0-9_-]{3,64}$",
-                                 description="Padrão: gerado (ped-xxxxxxxx)")
+    compradorId: str = Field(EMPRESA_COMPRADOR, pattern=UUID, description="Empresa compradora (UUID)")
+    fornecedorId: str = Field(EMPRESA_FORNECEDOR, pattern=UUID, description="Empresa fornecedora (UUID)")
+    pedidoId: str | None = Field(None, pattern=UUID, description="Padrão: gerado (UUID)")
     leilao: bool = Field(False, description="Pedido de leilão: nasce sem comprador nem destino, e o "
                                             "leilão fecha `fechamentoEmSegundos` depois (D26)")
     fechamentoEmSegundos: int = Field(5, ge=1, le=600)
 
 
 class Fechamento(BaseModel):
-    compradorId: str = Field("emp-comprador-1", min_length=1, max_length=64)
+    compradorId: str = Field(EMPRESA_COMPRADOR, pattern=UUID, description="Empresa compradora (UUID)")
     destino: Local
     valorTotal: float | None = Field(None, ge=0, le=100_000_000, description="Lance vencedor (opcional)")
 
@@ -209,6 +243,10 @@ async def criar_pedido(corpo: NovoPedido, usuario: Usuario = Depends(admin)):
     erros = erros_do_payload("pedido_criado", payload)
     if erros:  # não deve acontecer: a rota já confere os campos
         raise Problema(422, "PEDIDO_FORA_DO_CONTRATO", "Pedido fora do contrato", "; ".join(erros))
+    if corpo.leilao:
+        leiloes[payload["pedidoId"]] = {**payload, "compradorId": corpo.compradorId, "destino": destino}
+    else:
+        await gravar_no_public(payload)
     envelope = montar_envelope("pedido_criado", SERVICO, payload["pedidoId"], payload)
     await publicar("pedido_criado", envelope)
     status[payload["pedidoId"]] = "CRIADO"
@@ -236,12 +274,20 @@ def _envelope_de_fechamento(pedido_id: str, fechamento: dict, correlation_id: st
     return montar_envelope("pedido_atualizado", SERVICO, pedido_id, payload, correlation_id)
 
 
+async def _gravar_leilao_no_public(pedido_id: str, fechamento: dict) -> None:
+    """O pedido de leilão vai para public.pedido no fechamento, já com o comprador (como no pedidos-service)."""
+    pedido = leiloes.pop(pedido_id, None)
+    if pedido is not None:
+        await gravar_no_public({**pedido, **fechamento})
+
+
 async def _fechar_depois(pedido_id: str, fechamento: dict, segundos: int, correlation_id: str) -> None:
     await asyncio.sleep(segundos)
     try:
         with correlacao(correlation_id):
             if status.get(pedido_id) == "CANCELADO":
                 return
+            await _gravar_leilao_no_public(pedido_id, fechamento)
             await publicar("pedido_atualizado", _envelope_de_fechamento(pedido_id, fechamento, correlation_id))
             status[pedido_id] = STATUS_FECHAMENTO
             log.info("Leilão fechado (pedido_atualizado publicado)", extra={"dados": {
@@ -252,11 +298,15 @@ async def _fechar_depois(pedido_id: str, fechamento: dict, segundos: int, correl
 
 @app.post("/api/v1/pedidos-falso/pedidos/{pedido_id}/fechamento", status_code=202,
           summary="Fecha o leilão de um pedido (publica pedido_atualizado com comprador e destino)")
-async def fechar_leilao(pedido_id: str, corpo: Fechamento, usuario: Usuario = Depends(admin)):
+async def fechar_leilao(pedido_id: Annotated[str, Caminho(pattern=UUID)], corpo: Fechamento, usuario: Usuario = Depends(admin)):
+    if pedido_id not in leiloes:
+        raise Problema(404, "LEILAO_NAO_ENCONTRADO", "Leilão não encontrado",
+                       f"O pedido {pedido_id} não é um leilão aberto criado por este serviço.")
     fechamento = {"compradorId": corpo.compradorId, "destino": _cidade(corpo.destino, "destino")}
     if corpo.valorTotal is not None:
         fechamento["valorTotal"] = corpo.valorTotal
     envelope = _envelope_de_fechamento(pedido_id, fechamento, None)
+    await _gravar_leilao_no_public(pedido_id, fechamento)
     await publicar("pedido_atualizado", envelope)
     status[pedido_id] = STATUS_FECHAMENTO
     log.info("Leilão fechado (pedido_atualizado publicado)", extra={"dados": {
@@ -266,8 +316,10 @@ async def fechar_leilao(pedido_id: str, corpo: Fechamento, usuario: Usuario = De
 
 @app.post("/api/v1/pedidos-falso/pedidos/{pedido_id}/cancelamento", status_code=202,
           summary="Cancela um pedido (publica pedido_atualizado CANCELADO)")
-async def cancelar_pedido(pedido_id: str, usuario: Usuario = Depends(admin)):
+async def cancelar_pedido(pedido_id: Annotated[str, Caminho(pattern=UUID)], usuario: Usuario = Depends(admin)):
     anterior = status.get(pedido_id)
+    leiloes.pop(pedido_id, None)
+    await cancelar_no_public(pedido_id)
     envelope = montar_envelope("pedido_atualizado", SERVICO, pedido_id, {
         "pedidoId": pedido_id, "statusAnterior": anterior, "novoStatus": "CANCELADO",
         "motivo": "Cancelado pelo administrador (pedido de teste)"})

@@ -17,6 +17,7 @@ Funções puras (sem banco), testadas sozinhas.
 """
 
 from comum.eventos import EventoInvalido
+from comum.ids import eh_uuid
 
 TIPOS_DE_CARGA = ("GRANEL", "REFRIGERADO", "CARGA_SECA", "PERIGOSO")
 ESCOPO_TRANSPORTADORA = "CARRIER"
@@ -48,7 +49,7 @@ def transportadora_da_empresa(payload: dict) -> dict | None:
     nome = _campo(payload, "legalName", "legal_name")
     if not isinstance(empresa_id, str) or not isinstance(nome, str):
         raise EventoInvalido("empresa_cadastrada sem tenantId ou legalName")
-    if len(empresa_id) > 64:
-        raise EventoInvalido(f"tenantId com mais de 64 caracteres: {empresa_id[:70]}")
+    if not eh_uuid(empresa_id):  # no banco do grupo de Banco, a empresa é public.empresa, com id UUID (L25)
+        raise EventoInvalido(f"tenantId não é um UUID: {empresa_id[:70]}")
     return {"id": empresa_id, "empresa_id": empresa_id, "nome": nome.strip()[:200],
             "tipos_carga": list(TIPOS_DE_CARGA)}

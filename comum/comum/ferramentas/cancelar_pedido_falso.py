@@ -1,6 +1,8 @@
 """Publica um pedido_atualizado com status CANCELADO, como o grupo de Pedidos faria.
 
-    python -m comum.ferramentas.cancelar_pedido_falso --pedido-id ped-123
+Antes, marca o pedido como CANCELADO em public.pedido, como o pedidos-service real (L25).
+
+    python -m comum.ferramentas.cancelar_pedido_falso --pedido-id <UUID do pedido>
 """
 
 import argparse
@@ -8,12 +10,17 @@ import asyncio
 import json
 
 from aiokafka import AIOKafkaProducer
+from psycopg import AsyncConnection
 
+from comum.db import conninfo_do_ambiente
 from comum.eventos import montar_envelope
+from comum.ferramentas.pedido_no_public import comando_de_cancelamento
 from comum.kafka import conexao
 
 
 async def publicar(envelope: dict) -> None:
+    async with await AsyncConnection.connect(conninfo_do_ambiente()) as conn:
+        await conn.execute(*comando_de_cancelamento(envelope["aggregateId"]))
     produtor = AIOKafkaProducer(**conexao(), acks="all", enable_idempotence=True)
     await produtor.start()
     try:
@@ -25,7 +32,7 @@ async def publicar(envelope: dict) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Cancela um pedido (pedido_atualizado CANCELADO).")
-    parser.add_argument("--pedido-id", required=True)
+    parser.add_argument("--pedido-id", required=True, help="UUID do pedido")
     args = parser.parse_args()
 
     envelope = montar_envelope("pedido_atualizado", "pedidos-falso", args.pedido_id, {

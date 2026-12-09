@@ -7,7 +7,8 @@ entrega_concluida, mais notificações, pontualidade e documentos.
 
 import uuid
 
-from apoio import consultar, esperar, mensagens_do_topico, publicar_pedido
+from apoio import PONTUALIDADE, consultar, esperar, mensagens_do_topico, publicar_pedido
+from comum.demonstracao import TRANSPORTADORAS
 
 
 def test_do_pedido_a_entrega(api, entrar, relogio):
@@ -17,7 +18,7 @@ def test_do_pedido_a_entrega(api, entrar, relogio):
 
     # 1. Solicitação aberta e cotada pelas 3 transportadoras compatíveis
     solicitacao = esperar(lambda: consultar(
-        "SELECT id, status FROM logistica.solicitacao_frete WHERE pedido_id = %s AND status = 'COTADA'", (pedido_id,)),
+        "SELECT id, status FROM public.solicitacao_frete WHERE pedido_id = %s AND status = 'COTADA'", (pedido_id,)),
         mensagem="solicitação não ficou COTADA")[0]
     solicitacao_id = solicitacao["id"]
     criada = mensagens_do_topico("solicitacao_frete_criada", solicitacao_id)
@@ -28,8 +29,9 @@ def test_do_pedido_a_entrega(api, entrar, relogio):
     comparacao = api.get(f"/api/v1/logistica/solicitacoes/{solicitacao_id}/comparacao", headers=comprador).json()
     assert comparacao["podeEscolher"] is True
     selos = {c["transportadora_id"]: c["selos"] for c in comparacao["cotacoes"]}
-    assert "MAIS_RAPIDA" in selos["transp-expressa"] and "RECOMENDADA_PELA_REGRA" in selos["transp-economica"]
-    expressa = next(c for c in comparacao["cotacoes"] if c["transportadora_id"] == "transp-expressa")
+    assert ("MAIS_RAPIDA" in selos[TRANSPORTADORAS["expressa"]]
+            and "RECOMENDADA_PELA_REGRA" in selos[TRANSPORTADORAS["economica"]])
+    expressa = next(c for c in comparacao["cotacoes"] if c["transportadora_id"] == TRANSPORTADORAS["expressa"])
     resposta = api.post(f"/api/v1/logistica/solicitacoes/{solicitacao_id}/selecionar-frete",
                         json={"cotacaoId": expressa["id"]},
                         headers={**comprador, "Idempotency-Key": str(uuid.uuid4())})
@@ -56,8 +58,8 @@ def test_do_pedido_a_entrega(api, entrar, relogio):
     tipos = {n["tipo"] for n in api.get("/api/v1/logistica/notificacoes", headers=fornecedor,
                                         params={"size": 100}).json()["items"] if n["pedido_id"] == pedido_id}
     assert {"FRETE_ESCOLHIDO", "MOTORISTA_ESCALADO", "COLETA_REALIZADA", "ENTREGA_REALIZADA"} <= tipos
-    assert consultar("SELECT entregas FROM logistica.desempenho_transportadora WHERE transportadora_id = %s",
-                     ("transp-expressa",))[0]["entregas"] >= 1
+    assert consultar(f"SELECT entregas FROM ({PONTUALIDADE}) d WHERE d.transportadora_id = %s",
+                     (TRANSPORTADORAS["expressa"],))[0]["entregas"] >= 1
     for tipo in ("cte", "romaneio", "nota-fiscal", "comprovante-coleta"):
         documento = api.get(f"/api/v1/logistica/entregas/{entrega_id}/documentos/{tipo}", headers=comprador)
         assert documento.status_code == 200 and documento.content.startswith(b"%PDF"), tipo

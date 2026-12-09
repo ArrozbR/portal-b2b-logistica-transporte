@@ -9,6 +9,12 @@
 
 Só as transportadoras simuladas (D3) cotam sozinhas, e só se tiverem um
 motorista e um veículo livres e compatíveis com a carga (D20).
+
+Banco no modelo do grupo de Banco (L25): a cotação é gravada em public.cotacao_frete
+(status EMITIDA) + transportadoras.cotacao_frete_detalhe, na mesma transação do
+cotacao_recebida. A solicitação não tem mais cópia aqui: é lida da logística
+(consultas.SOLICITACOES). A transportadora é public.transportadora + public.empresa
++ transportadoras.transportadora_detalhe (consultas.TRANSPORTADORAS).
 """
 
 import logging
@@ -23,11 +29,13 @@ from comum.db import BancoDeDados, buscar_todos, buscar_um
 from comum.erros import Problema
 from comum.eventos import EventoInvalido, validar_payload
 from comum.geo import Cidade, dias_uteis_entre, rota_da_viagem, somar_dias_uteis
+from comum.ids import eh_uuid, exigir_uuid
 from comum.logs import correlacao
 from comum.outbox import gravar_evento
 from comum.relogio import EstadoRelogio, Relogio, calcular_agora, gravar_estado
 
 from . import SCHEMA, SERVICO
+from .consultas import SOLICITACOES, TRANSPORTADORAS, VIAGENS
 from .empresas import REGRA_PADRAO, transportadora_da_empresa
 from .cotacao import PerfilTransportadora, RegraCotacao, atende, calcular
 from .simulacao import (EstadoViagem, EventoViagem, cnh_permite, embaralhar, intervalo_real_do_passo,
@@ -72,27 +80,13 @@ class Transportadoras:
     # ------------------------------------------------------------------ cotação
     async def cotar_automaticamente(self, conn: AsyncConnection, envelope: dict) -> int:
         solicitacao = validar_payload("solicitacao_frete_criada", envelope["payload"])
-        sid = solicitacao["solicitacaoFreteId"]
+        sid = exigir_uuid(solicitacao["solicitacaoFreteId"], "solicitacaoFreteId")
         origem, destino = solicitacao["origem"], solicitacao["destino"]
 
-        nova = await buscar_um(conn, """
-            INSERT INTO transportadoras.solicitacao_recebida (
-                id, pedido_id, produto_nome, tipo_carga, peso_kg, origem_cidade, origem_uf, origem_lat, origem_lon,
-                destino_cidade, destino_uf, destino_lat, destino_lon, distancia_km, data_coleta_prevista,
-                prazo_decisao_em, data_entrega_desejada, correlation_id)
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
-            ON CONFLICT (id) DO NOTHING
-            RETURNING id
-        """, (
-            sid, solicitacao["pedidoId"], solicitacao.get("produtoNome"), solicitacao["tipoCarga"],
-            solicitacao["pesoKg"], origem["cidade"], origem["uf"], origem["lat"], origem["lon"],
-            destino["cidade"], destino["uf"], destino["lat"], destino["lon"], solicitacao["distanciaKm"],
-            solicitacao["dataColetaPrevista"], solicitacao["prazoDecisaoEm"], solicitacao.get("dataEntregaDesejada"),
-            envelope.get("correlationId"),
-        ))
-        if nova is None:
-            log.info("Solicitação já recebida antes", extra={"dados": {"solicitacaoFreteId": sid}})
-            return 0
+        # A logística grava a solicitação no public na mesma transação em que publica o evento (L25).
+        # A cotação aponta para ela (chave estrangeira): sem ela, tentar de novo não resolve.
+        if await buscar_um(conn, "SELECT 1 FROM public.solicitacao_frete WHERE id = %s", (sid,)) is None:
+            raise EventoInvalido(f"Solicitação {sid} não existe em public.solicitacao_frete")
 
         agora = await self.relogio.agora(conn)
         coleta = date.fromisoformat(solicitacao["dataColetaPrevista"])
@@ -105,9 +99,10 @@ class Transportadoras:
                 sem_frota.append(perfil.id)
                 continue
             preco, prazo = calcular(regra, solicitacao["distanciaKm"], solicitacao["pesoKg"], solicitacao["tipoCarga"])
-            await self._emitir(conn, sid, perfil, preco, prazo, somar_dias_uteis(coleta, prazo),
-                               solicitacao["prazoDecisaoEm"], agora, envelope.get("correlationId"))
-            emitidas += 1
+            # Mesma solicitação de novo (outro eventId): a cotação já existe e não sai outra (_emitir devolve None).
+            if await self._emitir(conn, sid, perfil, preco, prazo, somar_dias_uteis(coleta, prazo),
+                                  solicitacao["prazoDecisaoEm"], agora, envelope.get("correlationId")):
+                emitidas += 1
 
         log.info("Cotações simuladas emitidas", extra={"dados": {
             "solicitacaoFreteId": sid, "tipoCarga": solicitacao["tipoCarga"], "quantidade": emitidas,
@@ -120,7 +115,7 @@ class Transportadoras:
             SELECT t.id, t.nome, t.tipos_carga, t.ufs_atendidas,
                    r.preco_minimo, r.tarifa_km, r.tarifa_ton, r.fator_tipo_carga, r.km_por_dia, r.prazo_base_dias,
                    {FROTA_LIVRE} AS tem_frota
-              FROM transportadoras.transportadora t
+              FROM {TRANSPORTADORAS} t
               JOIN transportadoras.regra_cotacao r ON r.transportadora_id = t.id
              WHERE t.ativa AND t.simulada
              ORDER BY t.id
@@ -140,15 +135,25 @@ class Transportadoras:
     async def _emitir(self, conn: AsyncConnection, solicitacao_id: str, perfil: PerfilTransportadora,
                       preco: Decimal, prazo: int, data_entrega: date, valida_ate: str, agora: datetime,
                       id_correlacao: str | None, origem: str = "SIMULADA", observacoes: str | None = None,
-                      usuario_id: str | None = None) -> str:
+                      usuario_id: str | None = None) -> str | None:
+        """Grava a cotação no public e o cotacao_recebida na outbox. None: a cotação já existia."""
         cotacao_id = id_da_cotacao(solicitacao_id, perfil.id)
+        # Status EMITIDA: a logística a muda para VALIDA ou RECUSADA_TARDE quando recebe o evento.
+        nova = await buscar_um(conn, """
+            INSERT INTO public.cotacao_frete (id, solicitacao_frete_id, transportadora_id, valor_frete,
+                                              prazo_entrega_dias, status, data_cotacao, observacoes)
+            VALUES (%s, %s, %s, %s, %s, 'EMITIDA', %s, %s)
+            ON CONFLICT (id) DO NOTHING
+            RETURNING id
+        """, (cotacao_id, solicitacao_id, perfil.id, preco, prazo, agora, observacoes))
+        if nova is None:
+            log.info("Cotação já emitida antes", extra={"dados": {"cotacaoId": cotacao_id}})
+            return None
         await conn.execute("""
-            INSERT INTO transportadoras.cotacao_emitida (
-                id, solicitacao_id, transportadora_id, preco, prazo_dias, data_entrega_prevista, valida_ate,
-                origem_cotacao, observacoes, usuario_id, emitida_em)
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
-        """, (cotacao_id, solicitacao_id, perfil.id, preco, prazo, data_entrega, valida_ate, origem, observacoes,
-              usuario_id, agora))
+            INSERT INTO transportadoras.cotacao_frete_detalhe (cotacao_frete_id, data_entrega_prevista, valida_ate,
+                                                               origem_cotacao, usuario_id)
+            VALUES (%s, %s, %s, %s, %s)
+        """, (cotacao_id, data_entrega, valida_ate, origem, usuario_id))
         payload = {
             "cotacaoId": cotacao_id,
             "solicitacaoFreteId": solicitacao_id,
@@ -178,15 +183,18 @@ class Transportadoras:
         - motorista e veículo livres e compatíveis;
         - uma cotação por transportadora e solicitação.
         """
-        transportadora = await buscar_um(conn, """
-            SELECT id, nome, tipos_carga, ufs_atendidas FROM transportadoras.transportadora
-             WHERE empresa_id = %s AND ativa
-        """, (empresa_id,))
+        transportadora = None
+        if eh_uuid(empresa_id):  # empresa que não é UUID não existe em public.empresa (L25)
+            transportadora = await buscar_um(conn, f"""
+                SELECT id, nome, tipos_carga, ufs_atendidas FROM {TRANSPORTADORAS} t
+                 WHERE empresa_id = %s AND ativa
+            """, (empresa_id,))
         if transportadora is None:
             raise Problema(403, "SEM_TRANSPORTADORA", "Acesso negado",
                            "A sua empresa não tem uma transportadora homologada ativa.")
-        solicitacao = await buscar_um(
-            conn, "SELECT * FROM transportadoras.solicitacao_recebida WHERE id = %s FOR UPDATE", (solicitacao_id,))
+        solicitacao = None
+        if eh_uuid(solicitacao_id):
+            solicitacao = await buscar_um(conn, f"SELECT * FROM {SOLICITACOES} s WHERE s.id = %s", (solicitacao_id,))
         if solicitacao is None:
             raise Problema(404, "SOLICITACAO_NAO_ENCONTRADA", "Solicitação não encontrada",
                            f"Não existe solicitação de frete {solicitacao_id}.")
@@ -202,10 +210,9 @@ class Transportadoras:
             raise Problema(409, "SOLICITACAO_ENCERRADA", "Solicitação encerrada",
                            "Esta solicitação não aceita mais cotações: o frete já foi escolhido, o pedido foi "
                            "cancelado ou o prazo acabou.")
-        if await buscar_um(conn, "SELECT 1 FROM transportadoras.cotacao_emitida WHERE solicitacao_id = %s "
+        if await buscar_um(conn, "SELECT 1 FROM public.cotacao_frete WHERE solicitacao_frete_id = %s "
                                  "AND transportadora_id = %s", (solicitacao_id, perfil.id)):
-            raise Problema(409, "COTACAO_JA_ENVIADA", "Cotação já enviada",
-                           "A sua transportadora já cotou esta solicitação.")
+            raise _ja_cotou()
 
         coleta = solicitacao["data_coleta_prevista"]
         prazo = dias_uteis_entre(coleta, data_entrega)
@@ -217,7 +224,7 @@ class Transportadoras:
                            "A validade da proposta precisa ser depois da hora atual do módulo.")
 
         tem_frota = await buscar_um(conn, f"""
-            SELECT {FROTA_LIVRE} AS ok FROM transportadoras.transportadora t WHERE t.id = %(id)s
+            SELECT {FROTA_LIVRE} AS ok FROM public.transportadora t WHERE t.id = %(id)s
         """, {"id": perfil.id, "tipo_carga": solicitacao["tipo_carga"], "peso_kg": solicitacao["peso_kg"],
               "hoje": agora.date()})
         if not tem_frota["ok"]:
@@ -227,6 +234,8 @@ class Transportadoras:
         cotacao_id = await self._emitir(conn, solicitacao_id, perfil, valor, prazo, data_entrega, iso(valida_ate),
                                         agora, solicitacao["correlation_id"], origem="DIGITADA",
                                         observacoes=observacoes, usuario_id=usuario_id)
+        if cotacao_id is None:  # outra cópia gravou a mesma cotação um instante antes
+            raise _ja_cotou()
         log.info("Cotação digitada enviada", extra={"dados": {
             "solicitacaoFreteId": solicitacao_id, "transportadoraId": perfil.id, "preco": float(valor),
             "prazoDias": prazo}})
@@ -238,14 +247,13 @@ class Transportadoras:
     async def escalar(self, conn: AsyncConnection, envelope: dict) -> str:
         """A transportadora venceu: sorteia motorista e veículo livres e compatíveis e agenda a viagem (D19, D20)."""
         frete = validar_payload("frete_selecionado", envelope["payload"])
-        # A solicitação deixa de aceitar cotação digitada e passa a mostrar quem venceu.
-        await conn.execute("""
-            UPDATE transportadoras.solicitacao_recebida SET status = 'ENCERRADA', transportadora_vencedora_id = %s
-             WHERE id = %s
-        """, (frete["transportadoraId"], frete["solicitacaoFreteId"]))
-        transportadora = await buscar_um(conn, """
+        for campo in ("transportadoraId", "solicitacaoFreteId", "entregaId", "pedidoId"):
+            exigir_uuid(frete[campo], campo)
+        # A solicitação deixa de aceitar cotação digitada e mostra quem venceu sem gravar nada aqui:
+        # a situação sai da escolha que a logística gravou (consultas.SOLICITACOES).
+        transportadora = await buscar_um(conn, f"""
             SELECT t.id, t.nome, t.telefone_contato, t.prob_atraso, r.km_por_dia
-              FROM transportadoras.transportadora t
+              FROM {TRANSPORTADORAS} t
               JOIN transportadoras.regra_cotacao r ON r.transportadora_id = t.id
              WHERE t.id = %s
         """, (frete["transportadoraId"],))
@@ -255,14 +263,15 @@ class Transportadoras:
         if await buscar_um(conn, "SELECT 1 FROM transportadoras.viagem WHERE entrega_id = %s", (frete["entregaId"],)):
             return "ja_escalada"
 
-        solicitacao = await buscar_um(conn, "SELECT * FROM transportadoras.solicitacao_recebida WHERE id = %s",
+        solicitacao = await buscar_um(conn, f"SELECT * FROM {SOLICITACOES} s WHERE s.id = %s",
                                       (frete["solicitacaoFreteId"],))
         if solicitacao is None:
             raise EventoInvalido(f"Solicitação desconhecida: {frete['solicitacaoFreteId']}")
         if solicitacao["cancelada"]:
             # pedido_atualizado e frete_selecionado são tópicos diferentes, sem ordem entre eles:
             # o cancelamento pode chegar antes. Escalar agora prenderia caminhão e motorista
-            # numa viagem de pedido cancelado.
+            # numa viagem de pedido cancelado. O grupo de Pedidos marca o pedido CANCELADO em
+            # public.pedido antes de publicar o evento, então não importa qual evento chega antes.
             log.info("Frete de pedido já cancelado; nenhuma viagem agendada",
                      extra={"dados": {"pedidoId": frete["pedidoId"], "entregaId": frete["entregaId"]}})
             return "pedido_cancelado"
@@ -304,14 +313,15 @@ class Transportadoras:
                          float(solicitacao["destino_lat"]), float(solicitacao["destino_lon"]))
         rota = rota_da_viagem(origem, destino)
 
+        # Pedido e transportadora da viagem não têm coluna: saem da solicitação e do motorista (consultas.VIAGENS).
         await conn.execute("""
             INSERT INTO transportadoras.viagem (
-                id, entrega_id, pedido_id, solicitacao_id, transportadora_id, motorista_id, veiculo_id, rota,
+                id, entrega_id, solicitacao_id, motorista_id, veiculo_id, rota,
                 data_prometida, coleta_em, chegada_prevista, atraso_horas, marco_tempo, sequencia, status,
                 proximo_passo_em, correlation_id)
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, 1, 'AGENDADA',
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, 1, 'AGENDADA',
                     now() + make_interval(secs => %s), %s)
-        """, (viagem_id, frete["entregaId"], frete["pedidoId"], solicitacao["id"], transportadora["id"],
+        """, (viagem_id, frete["entregaId"], solicitacao["id"],
               motorista["id"], veiculo["id"], Jsonb(rota), data_prometida, plano.coleta_em,
               plano.chegada_planejada, plano.atraso_horas, plano.coleta_em,
               await self._intervalo_do_passo(conn), id_correlacao))
@@ -377,14 +387,15 @@ class Transportadoras:
 
     async def _avancar_proxima(self, db: BancoDeDados) -> bool:
         async with db.transacao() as conn:
-            v = await buscar_um(conn, """
-                SELECT * FROM transportadoras.viagem
+            proxima = await buscar_um(conn, """
+                SELECT id FROM transportadoras.viagem
                  WHERE status IN ('AGENDADA', 'EM_TRANSITO') AND proximo_passo_em <= now()
                  ORDER BY proximo_passo_em LIMIT 1
                  FOR UPDATE SKIP LOCKED
             """)
-            if v is None:
+            if proxima is None:
                 return False
+            v = await buscar_um(conn, f"SELECT * FROM {VIAGENS} v WHERE v.id = %s", (proxima["id"],))
             with correlacao(v["correlation_id"]):
                 await self._dar_passo(conn, v)
             return True
@@ -413,19 +424,16 @@ class Transportadoras:
         entregue = novo.status == "ENTREGUE"
         entrega = next((e for e in eventos if e.tipo == "ENTREGA_REALIZADA"), None)
         no_prazo = entrega.extras["noPrazo"] if entrega else None
-        atraso_real = entrega.extras["atrasoHoras"] if entrega else None
+        # No prazo e atraso real não têm coluna: saem de entregue_em e data_prometida (consultas.VIAGENS).
         await conn.execute("""
             UPDATE transportadoras.viagem
                SET status = %s, chegada_prevista = %s, atraso_revelado = %s, parada_publicada = %s,
                    marco_tempo = %s, marco_progresso = %s, progresso = %s, sequencia = %s,
                    proximo_passo_em = now() + make_interval(secs => %s),
-                   entregue_em = CASE WHEN %s THEN %s ELSE entregue_em END,
-                   no_prazo = COALESCE(%s, no_prazo),
-                   atraso_real_horas = COALESCE(%s, atraso_real_horas)
+                   entregue_em = CASE WHEN %s THEN %s ELSE entregue_em END
              WHERE id = %s
         """, (novo.status, novo.chegada_prevista, novo.atraso_revelado, novo.parada_publicada, novo.marco_tempo,
-              novo.marco_progresso, novo.progresso, sequencia, intervalo, entregue, novo.chegada_prevista,
-              no_prazo, atraso_real, v["id"]))
+              novo.marco_progresso, novo.progresso, sequencia, intervalo, entregue, novo.chegada_prevista, v["id"]))
         if entregue:
             await self._liberar_frota(conn, v["id"])
             log.info("Entrega realizada", extra={"dados": {"entregaId": v["entrega_id"], "noPrazo": no_prazo}})
@@ -453,14 +461,14 @@ class Transportadoras:
         dados = validar_payload("pedido_atualizado", envelope["payload"])
         if (dados.get("novoStatus") or dados.get("status") or "").upper() != "CANCELADO":
             return "ignorado"
-        await conn.execute("""
-            UPDATE transportadoras.solicitacao_recebida SET status = 'ENCERRADA', cancelada = TRUE
-             WHERE pedido_id = %s
-        """, (dados["pedidoId"],))
+        exigir_uuid(dados["pedidoId"], "pedidoId")
+        # A solicitação aparece como cancelada sem gravar nada aqui: o grupo de Pedidos já marcou
+        # public.pedido.status = CANCELADO (consultas.SOLICITACOES).
         viagens = await buscar_todos(conn, """
-            UPDATE transportadoras.viagem SET status = 'CANCELADA'
-             WHERE pedido_id = %s AND status IN ('AGENDADA', 'EM_TRANSITO')
-            RETURNING id
+            UPDATE transportadoras.viagem v SET status = 'CANCELADA'
+              FROM public.solicitacao_frete sf
+             WHERE sf.id = v.solicitacao_id AND sf.pedido_id = %s AND v.status IN ('AGENDADA', 'EM_TRANSITO')
+            RETURNING v.id
         """, (dados["pedidoId"],))
         for viagem in viagens:
             await self._liberar_frota(conn, viagem["id"])
@@ -494,29 +502,47 @@ class Transportadoras:
     async def registrar_empresa(self, conn: AsyncConnection, envelope: dict) -> str:
         """empresa_cadastrada do grupo de Autenticação: empresa com escopo CARRIER vira transportadora real.
 
-        A transportadora usa o `tenantId` como id e como `empresa_id`, então o usuário da
-        empresa a encontra pelo token. Um segundo evento da mesma empresa só atualiza o nome.
+        No banco do grupo de Banco (L25), a empresa já está em public.empresa (o Identity-Service
+        a grava antes de publicar o evento) e a transportadora é public.transportadora, com o
+        mesmo id da empresa. Aqui se gravam a transportadora (se ainda não existe), o detalhe
+        (real, os quatro tipos de carga) e a regra padrão. O nome é o de public.empresa, do
+        Identity: um segundo evento da mesma empresa não muda nada.
         """
         dados = transportadora_da_empresa(envelope["payload"])
         if dados is None:
             return "ignorada"  # empresa que não transporta
+        if await buscar_um(conn, "SELECT 1 FROM public.empresa WHERE id = %s", (dados["empresa_id"],)) is None:
+            raise EventoInvalido(f"A empresa {dados['empresa_id']} não existe em public.empresa (o Identity-Service "
+                                 "grava a empresa antes de publicar o evento)")
+        await conn.execute("""
+            INSERT INTO public.transportadora (id, empresa_id, modal_transporte) VALUES (%s, %s, 'RODOVIARIO')
+            ON CONFLICT DO NOTHING
+        """, (dados["id"], dados["empresa_id"]))
+        # A transportadora da empresa pode já existir com outro id (criada por outro grupo).
+        transportadora_id = (await buscar_um(conn, "SELECT id FROM public.transportadora WHERE empresa_id = %s",
+                                             (dados["empresa_id"],)))["id"]
         nova = await buscar_um(conn, """
-            INSERT INTO transportadoras.transportadora (id, empresa_id, nome, simulada, tipos_carga, ufs_atendidas)
-            VALUES (%s, %s, %s, FALSE, %s, NULL)
-            ON CONFLICT (id) DO UPDATE SET nome = EXCLUDED.nome
-            RETURNING (xmax = 0) AS inserida
-        """, (dados["id"], dados["empresa_id"], dados["nome"], dados["tipos_carga"]))
+            INSERT INTO transportadoras.transportadora_detalhe (transportadora_id, simulada, tipos_carga, ufs_atendidas)
+            VALUES (%s, FALSE, %s, NULL)
+            ON CONFLICT (transportadora_id) DO NOTHING
+            RETURNING transportadora_id
+        """, (transportadora_id, dados["tipos_carga"]))
         r = REGRA_PADRAO
         await conn.execute("""
             INSERT INTO transportadoras.regra_cotacao
                 (transportadora_id, preco_minimo, tarifa_km, tarifa_ton, fator_tipo_carga, km_por_dia, prazo_base_dias)
             VALUES (%s, %s, %s, %s, '{}', %s, %s)
             ON CONFLICT (transportadora_id) DO NOTHING
-        """, (dados["id"], r["preco_minimo"], r["tarifa_km"], r["tarifa_ton"], r["km_por_dia"], r["prazo_base_dias"]))
-        log.info("Transportadora registrada a partir do empresa_cadastrada" if nova["inserida"]
-                 else "Transportadora já existia; nome atualizado",
-                 extra={"dados": {"transportadoraId": dados["id"], "nome": dados["nome"]}})
-        return "criada" if nova["inserida"] else "atualizada"
+        """, (transportadora_id, r["preco_minimo"], r["tarifa_km"], r["tarifa_ton"], r["km_por_dia"],
+              r["prazo_base_dias"]))
+        log.info("Transportadora registrada a partir do empresa_cadastrada" if nova
+                 else "Transportadora já existia", extra={"dados": {"transportadoraId": transportadora_id,
+                                                                    "nome": dados["nome"]}})
+        return "criada" if nova else "ja_existia"
+
+
+def _ja_cotou() -> Problema:
+    return Problema(409, "COTACAO_JA_ENVIADA", "Cotação já enviada", "A sua transportadora já cotou esta solicitação.")
 
 
 def para_json(valor):

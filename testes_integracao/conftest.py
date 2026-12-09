@@ -12,6 +12,7 @@ import httpx
 import pytest
 
 from apoio import COPIAS_LOGISTICA, COPIAS_TRANSPORTADORAS, PORTAL, consultar, limpar_pedidos_de_teste
+from comum.demonstracao import TRANSPORTADORAS
 
 
 def cnhs_vencidas() -> list[str]:
@@ -25,9 +26,9 @@ def cnhs_vencidas() -> list[str]:
     return [f"{l['nome']} ({l['transportadora_id']}, {l['cnh_validade']})" for l in consultar("""
         SELECT m.nome, m.transportadora_id, m.cnh_validade
           FROM transportadoras.motorista m, transportadoras.relogio r
-         WHERE m.ativo AND m.transportadora_id IN ('transp-economica', 'transp-graneleira', 'transp-expressa')
+         WHERE m.ativo AND m.transportadora_id IN (%s, %s, %s)
            AND m.cnh_validade < (r.base_virtual + (now() - r.base_real) * r.fator)::date
-    """)]
+    """, (TRANSPORTADORAS["economica"], TRANSPORTADORAS["graneleira"], TRANSPORTADORAS["expressa"]))]
 
 
 @pytest.fixture(scope="session", autouse=True)
