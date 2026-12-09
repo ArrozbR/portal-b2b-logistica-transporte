@@ -5,7 +5,7 @@
 | Campo | Valor |
 |---|---|
 | Identificador | ESP-TRP-001 |
-| Versão | 1.9 |
+| Versão | 1.10 |
 | Status | Em revisão (aguarda o gate G1 do grupo de Teste e Qualidade) |
 | Serviço / Bounded context | `transportadoras-service`: transportadoras homologadas, frota, cotação, escala e viagem simulada. Grupo 5 (Logística e Transporte) do Portal B2B Distribuído |
 | Autores (PO / Dev / QA) | Grupo 5 — Logística e Transporte (PO e Dev). Revisão de QA: grupo de Teste e Qualidade |
@@ -103,7 +103,7 @@ Telas ─► gateway ─REST /api/v1/transportadoras►│ transportadoras-servi
 | Linguagem / versão | Python 3.12 |
 | Framework | FastAPI com Pydantic v2 |
 | Dependências permitidas | As da ESP-LOG-001 (§5), sem `fpdf2`, nas versões de `comum/versoes-fixas.txt`. Nenhuma outra. |
-| Persistência | PostgreSQL, schema `transportadoras`, usuário `svc_transportadoras`, pool de no máximo 5 conexões por instância. Nenhum estado de negócio só em memória. |
+| Persistência | PostgreSQL no modelo do grupo de Banco de Dados (BDSD, migração 010; ESP-LOG-001 §5.2), usuário `svc_transportadoras`, pool de no máximo 5 conexões por instância. Transportadora em `public.transportadora` (nome e telefone em `public.empresa`) + `transportadoras.transportadora_detalhe`; cotação em `public.cotacao_frete` (gravada com status `EMITIDA`) + `transportadoras.cotacao_frete_detalhe`; a solicitação é lida de `public.solicitacao_frete` e `logistica.solicitacao_frete_detalhe` (não há cópia). As consultas ficam em `transportadoras/consultas.py`. Todo id é UUID: id que não é UUID responde 404 na rota e vai direto à DLT no evento. Nenhum estado de negócio só em memória. |
 | Instâncias | Duas cópias iguais (`transportadoras-1` na porta 8109 e `transportadoras-2` na 8119), com o mesmo banco. |
 | Estrutura de arquivos | `services/transportadoras-service/transportadoras/`: `__init__.py` (`SERVICO`, `SCHEMA`, `TOPICO_DLT`), `main.py`, `api.py`, `servico.py`, `cotacao.py` (motor de cotação, puro), `simulacao.py` (plano e passo da viagem, puros), `empresas.py` (transportadora real a partir do `empresa_cadastrada`, RF-14). DDL e seeds em `services/transportadoras-service/migracoes/NNN_*.sql`. |
 | Ponto de entrada | `uvicorn transportadoras.main:app --host 0.0.0.0 --port 8109`. O `lifespan` abre o pool e inicia três rotinas: consumidor, publicador da outbox e viagens (a cada 1 s). |
@@ -151,7 +151,7 @@ Internos (não aparecem na API): `empresa_id`, `prob_atraso` (0 a 1), `fator_tip
 
 | Atributo | Tipo | Obrigatório | Restrições / origem |
 |---|---|---|---|
-| id | string | Sim | `"mot-"` + 10 dígitos hexadecimais, gerado no cadastro. |
+| id | string | Sim | UUID gerado pelo banco no cadastro. |
 | nome | string | Sim | 3 a 200 caracteres. |
 | telefone | string ou `null` | Não | Até 30 caracteres. |
 | cnh_numero | string | Sim | `^\d{11}$`. Única por transportadora (inclui desativados). |
@@ -164,7 +164,7 @@ Internos (não aparecem na API): `empresa_id`, `prob_atraso` (0 a 1), `fator_tip
 
 | Atributo | Tipo | Obrigatório | Restrições / origem |
 |---|---|---|---|
-| id | string | Sim | `"vei-"` + 10 dígitos hexadecimais. |
+| id | string | Sim | UUID gerado pelo banco no cadastro. |
 | placa | string | Sim | `^[A-Z]{3}\d[A-Z0-9]\d{2}$` (Mercosul ou antiga, sem traço). Única no serviço (inclui desativados e outras transportadoras). |
 | tipo | string | Sim | 2 a 30 caracteres (ex.: `"CARRETA_GRANELEIRA"`). |
 | capacidade_kg | número | Sim | > 0 e ≤ 80000. |
@@ -530,6 +530,8 @@ A `sequencia` final depende de quantos passos a viagem levou (RN-12); o resto do
 Os CAs são verificados como caixa-preta no ambiente do `docker-compose.yml`, como na ESP-LOG-001 (§8.0, Q-01). Para isolar este serviço, o QA publica os eventos de entrada direto no Kafka. A logística também os recebe: cotações e rastreios de solicitações que ela não conhece vão para a `logistica.dlt`, o que é esperado nesses testes.
 
 **S0 — ambiente.** Recém-criado, com os seeds do Apêndice A, nenhuma viagem e relógio sem ajuste.
+
+**Ids e dados prévios (desde a 1.10).** Os nomes curtos dos CAs são apelidos de UUIDs (ESP-LOG-001, §8.0): `transp-expressa` a `transp-rodovia` (e `emp-transp-*`) = `e0000000-0000-4000-8000-00000000000N`, N = 1 a 6 na ordem da tabela do Apêndice A; motoristas `mot-<sigla>-<n>` = `d1000000-0000-4000-8000-0000000000XY` e veículos `vei-<sigla>-<n>` = `d2000000-0000-4000-8000-0000000000XY`, com X = 1 (exp), 2 (eco), 3 (gra), 4 (fri), 5 (per), 6 (rod) e Y = n; `PED-10NN` = `9ed00000-0000-4000-8000-0000000010NN`. A solicitação precisa existir em `public.solicitacao_frete` antes do `solicitacao_frete_criada` (senão → DLT `"Solicitação <id> não existe em public.solicitacao_frete"`): o jeito simples é publicar o pedido para a logística, que grava a solicitação e publica o evento; com isso o `solicitacaoFreteId` é gerado, e o `cotacaoId` segue a fórmula do glossário. Os `cotacaoId` das tabelas dos CAs valem para os ids de SF-n fixos, gravados à mão, e mudaram nesta versão porque o `transportadoraId` virou UUID. `frete_selecionado` com `transportadoraId` que não é UUID (`transp-teste-a`) vai para a DLT, e não é mais ignorado. O cancelamento (RN-20) aparece como `cancelada` quando a logística marca a solicitação `CANCELADA` ou o grupo de Pedidos marca `public.pedido` `CANCELADO`.
 
 **T0 — hora de referência.** As solicitações são consumidas com a hora do módulo em `2026-11-10T12:00:00.000Z` (terça-feira); a escala de FS-1 acontece em `2026-11-10T12:05:00.300Z`. O relógio só anda para a frente (ESP-LOG-001, Q-02): em outro horário, confira as mesmas relações.
 
@@ -1246,6 +1248,7 @@ O CA-28 vem depois do CA-27 no RF-09 porque depende da escala. Os atributos inte
 
 | Versão | Data | Autor | Mudança |
 |---|---|---|---|
+| 1.10 | 2026-12-09 | Grupo 5 | Banco do grupo de Banco de Dados (BDSD, migração 010; L25, ADR-032), como na ESP-LOG-001 1.14. §5: transportadora e cotação no `public`, solicitação lida do `public` (sem cópia), ids UUID (motorista e veículo gerados pelo banco). §8.0: apelidos dos ids e dados prévios. O nome da transportadora vem de `public.empresa`: um segundo `empresa_cadastrada` não muda nada (RN-24); `tenantId` precisa ser UUID e a empresa precisa estar em `public.empresa`. `observacoes` até 255 caracteres. **Pendente nesta versão:** reescrever os CAs afetados (CA-01, CA-02, CA-43 e os formatos de id do RF-06 e RF-07). |
 | 1.9 | 2026-12-07 | Grupo 5 | A mesma mudança da ESP-LOG-001 1.13 (pacote `comum`): tolerância de relógio de 60 s no token (`JWT_TOLERANCIA_SEGUNDOS`). |
 | 1.8 | 2026-12-07 | Grupo 5 | A mesma mudança da ESP-LOG-001 1.12 (pacote `comum`): versões exatas das dependências (BUG-LOG-001 do QA) e o JWKS que a Infra injeta na AWS (`JWT_JWKS_URL`) tentado primeiro. A estrutura de arquivos lista `empresas.py`. `GET /health/live`, igual ao `/health` (API-01, CA-35). Sem mudança de campo, código de erro ou evento. |
 | 1.7 | 2026-12-03 | Grupo 5 | A mesma mudança da ESP-LOG-001 1.11 (pacote `comum`): vários endereços de JWKS, tentados em ordem (L23), e conexão com o Redpanda com TLS e usuário/senha por `KAFKA_SECURITY_PROTOCOL` (L22). Sem mudança de rota, campo, código de erro ou evento. |

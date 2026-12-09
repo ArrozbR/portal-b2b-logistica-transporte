@@ -5,12 +5,12 @@
 | Campo | Valor |
 |---|---|
 | Identificador | ESP-LOG-001 |
-| Versão | 1.13 |
+| Versão | 1.14 |
 | Status | Em revisão (aguarda o gate G1 do grupo de Teste e Qualidade) |
 | Serviço / Bounded context | `logistica-service`: solicitação de frete, escolha do frete, entrega e rastreio. Grupo 5 (Logística e Transporte) do Portal B2B Distribuído |
 | Autores (PO / Dev / QA) | Grupo 5 — Logística e Transporte (PO e Dev). Revisão de QA: grupo de Teste e Qualidade |
 | Data | 2026-11-10 |
-| Documentos relacionados | ESP-TRP-001 (`transportadoras-service`); `docs/02-arquitetura-proposta.md`; `docs/03-eventos-e-integracoes.md`; `docs/06-pauta-de-decisoes.md` (D1 a D25); `docs/07-relatorio-tecnico.md`; JSON Schemas em `comum/comum/contratos/` |
+| Documentos relacionados | ESP-TRP-001 (`transportadoras-service`); `docs/02-arquitetura-proposta.md`; `docs/03-eventos-e-integracoes.md`; `docs/06-pauta-de-decisoes.md` (D1 a D25); `docs/07-relatorio-tecnico.md`; JSON Schemas em `comum/comum/contratos/`; modelo do banco do grupo de Banco de Dados (BDSD): `docs/contratos/bdsd/010_logistica_transportadoras.sql` |
 
 ## 1. Diretivas para a LLM geradora
 
@@ -108,9 +108,9 @@ Telas ─► gateway ─REST /api/v1/logistica──►│ logistica-service
 | Linguagem / versão | Python 3.12 |
 | Framework | FastAPI com Pydantic v2 |
 | Dependências permitidas | Biblioteca padrão, `fastapi` (com `starlette`), `uvicorn[standard]`, `pydantic`, `aiokafka`, `psycopg[binary,pool]` (versão 3, assíncrono, com `psycopg_pool`), `PyJWT[crypto]` (com `cryptography`), `jsonschema`, `prometheus-client` e o pacote `comum` do projeto. `fpdf2` só nos documentos demonstrativos em PDF (§3.1). Nenhuma outra. As versões exatas de todas, inclusive as que elas puxam, ficam em `comum/versoes-fixas.txt`, e a instalação usa esse arquivo (`pip install -c comum/versoes-fixas.txt ...`), para todo build instalar as mesmas versões. |
-| Persistência | PostgreSQL, schema `logistica`, usuário `svc_logistica`, pool de no máximo 5 conexões por instância (`DB_POOL_MAX`). Nenhum estado de negócio só em memória. |
+| Persistência | PostgreSQL no modelo do grupo de Banco de Dados (BDSD, migração 010; §5.2), usuário `svc_logistica`, pool de no máximo 5 conexões por instância (`DB_POOL_MAX`). Tabelas próprias no schema `logistica`; solicitação e cotação em `public`. Todo id é UUID. Nenhum estado de negócio só em memória. |
 | Instâncias | Duas cópias iguais (`logistica-1` na porta 8108 e `logistica-2` na 8118), atrás do gateway, com o mesmo banco. Qualquer rotina pode rodar nas duas ao mesmo tempo sem efeito duplicado. |
-| Estrutura de arquivos | `services/logistica-service/logistica/`: `__init__.py` (constantes `SERVICO`, `SCHEMA`, `TOPICO_DLT`), `main.py` (montagem e rotinas), `api.py` (rotas), `servico.py` (regras com banco), `rastreio.py` (consumo do rastreio), `regras.py` (regras puras, sem banco nem Kafka), `pedidos.py` (pedido que nasce sem comprador, RF-20), `notificacoes.py` (notificações no portal, RF-17) e `documentos.py` (documentos demonstrativos em PDF, RF-19). DDL em `services/logistica-service/migracoes/NNN_*.sql`. |
+| Estrutura de arquivos | `services/logistica-service/logistica/`: `__init__.py` (constantes `SERVICO`, `SCHEMA`, `TOPICO_DLT`), `main.py` (montagem e rotinas), `api.py` (rotas), `servico.py` (regras com banco), `consultas.py` (as consultas que juntam as tabelas do `public` e do `logistica`, §5.2), `rastreio.py` (consumo do rastreio), `regras.py` (regras puras, sem banco nem Kafka), `pedidos.py` (pedido que nasce sem comprador, RF-20), `notificacoes.py` (notificações no portal, RF-17) e `documentos.py` (documentos demonstrativos em PDF, RF-19). DDL em `services/logistica-service/migracoes/NNN_*.sql`. |
 | Ponto de entrada | `uvicorn logistica.main:app --host 0.0.0.0 --port 8108`. O `lifespan` abre o pool e inicia três rotinas: consumidor, publicador da outbox e prazos (a cada 1 s). |
 | Configuração | `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD`, `DB_POOL_MAX` (5), `KAFKA_BOOTSTRAP_SERVERS`, `KAFKA_SECURITY_PROTOCOL` (`PLAINTEXT`; na AWS pode ser `SASL_SSL`, com `KAFKA_SASL_MECHANISM`, `KAFKA_SASL_USERNAME`, `KAFKA_SASL_PASSWORD` e `KAFKA_SSL_CAFILE`), `JWT_ALGORITHM` (`RS256`), `AUTH_JWKS_URL` (um ou mais endereços separados por vírgula; sem ela, o `JWT_JWKS_URL` ou o `JWKS_URL` que a Infra injeta na AWS, depois o gateway e o servidor da Autenticação), `JWT_ISSUER` (`identity-service`), `JWT_AUDIENCE` (`b2b-platform`), `JWT_TOLERANCIA_SEGUNDOS` (60), `JWT_SECRET_KEY` (só com `HS256`), `RODADA_COTACAO_SEGUNDOS` (10), `PRAZO_DECISAO_SEGUNDOS` (43200), `LOG_LEVEL` (`INFO`). |
 | Formato de data/hora | Instante e Data (glossário). |
@@ -145,6 +145,26 @@ Comportamento das portas:
 - **Relógio.** Estado numa linha da tabela `logistica.relogio` (`base_real`, `base_virtual`, `fator`, `versao`). Só este serviço altera (API-12). Cada chamada de `agora` lê o banco (sem cache), para as duas cópias verem a mesma hora. Proibido `datetime.now()` em regra de negócio, exceto na rodada (RN-10).
 - **Autenticação.** Chaves públicas no JWKS de `AUTH_JWKS_URL`, guardadas por 1 hora. Um `kid` desconhecido faz nova busca, no máximo uma a cada 5 s. Com vários endereços, cada um é tentado em ordem até um conhecer o `kid`: sem `AUTH_JWKS_URL`, vêm o `JWT_JWKS_URL` e o `JWKS_URL`, quando definidos (na AWS, a Infra injeta os dois apontando para o `usuarios-service` de lá), e depois o padrão: `http://gateway:8080/.well-known/jwks.json` e `https://identity.matheus-alves.dev/.well-known/jwks.json` (o servidor do grupo de Autenticação, que o login do site do UX usa; L23). Endereço repetido conta uma vez.
 
+### 5.2 Dados no banco do grupo de Banco de Dados (L25)
+
+O banco é o do grupo de Banco de Dados (BDSD), na forma da migração 010 deles (cópia em `docs/contratos/bdsd/010_logistica_transportadoras.sql`). O ambiente local cria as mesmas tabelas (`infra/postgres/public/` e as migrações `001_estrutura.sql` dos dois serviços). Solicitação e cotação ficam no `public`, que é de todos os grupos; o schema `logistica` guarda só o que o `public` não tem. Todo id é UUID.
+
+| Dado | Onde fica | O que este serviço faz |
+|---|---|---|
+| Pedido (comprador, fornecedor, produto, valor) | `public.pedido` | Lê. O grupo de Pedidos grava o pedido **antes** de publicar o `pedido_criado` (RN-01). |
+| Produto (nome, tipo de transporte) | `public.produto` | Lê. O tipo de carga é `upper(tipo_transporte_necessario)`. |
+| Endereço de origem e de destino | `public.endereco` | Lê e grava: usa um endereço da empresa na cidade, com latitude e longitude; se não houver, grava um com as coordenadas da tabela de cidades. Origem: do fornecedor. Destino: do comprador, de preferência o `endereco_destino_id` do pedido. |
+| Solicitação (status, abertura, prazo) | `public.solicitacao_frete` | Grava e altera o `status`. |
+| Solicitação (peso, distância, escolha, rodada de 10 s) | `logistica.solicitacao_frete_detalhe` | Grava e altera. O `transportadoras-service` só lê (permissão dada pela 010). |
+| Cotação (preço, prazo, observações, status) | `public.cotacao_frete` | Só altera o `status`. A linha é gravada pelo `transportadoras-service`, com status `EMITIDA`, na mesma transação em que ele publica o `cotacao_recebida` (§6.2). |
+| Cotação (data prevista, validade, origem) | `transportadoras.cotacao_frete_detalhe` | Só lê (permissão dada pela 010). |
+| Transportadora e o nome e o telefone dela | `public.transportadora` e `public.empresa` | Só lê. |
+| Entrega, rastreio, ocorrência, notificação, relógio, outbox, idempotência | `logistica.*` | Grava e altera. |
+
+O que pode ser calculado não tem coluna: a `rodada`, a `data_coleta_prevista`, a posição e o progresso da entrega, o `com_ocorrencia`, o `no_prazo`, o `atraso_horas` e o desempenho das transportadoras (§6.1). As consultas ficam em `logistica/consultas.py` e devolvem os mesmos nomes de campo da API.
+
+Ids: um id que não é UUID nunca existe no banco. Na API, ele responde como um recurso inexistente (404 do recurso, §10). Num evento, vai direto para a DLT, com `error` `"<campo> não é um UUID: '<valor>'"` (RN-30).
+
 ## 6. Modelo de domínio
 
 ### 6.1 Entidades
@@ -156,16 +176,16 @@ Os nomes abaixo são os da resposta da API (§7.2).
 | Atributo | Tipo | Obrigatório | Restrições / origem |
 |---|---|---|---|
 | id | string | Sim | UUID4 gerado pelo serviço. |
-| pedido_id | string | Sim | `pedidoId` do evento; único junto com `rodada`. |
-| produto_id, produto_nome | string | Sim | Do evento. |
-| valor_carga | valor monetário | Sim | `valorTotal` do evento; ≥ 0. |
-| comprador_id, fornecedor_id | string | Sim | Do evento. |
-| tipo_carga | enum | Sim | `tipoTransporte` do evento: `"GRANEL"`, `"REFRIGERADO"`, `"CARGA_SECA"` ou `"PERIGOSO"`. |
+| pedido_id | string | Sim | `pedidoId` do evento (UUID, com linha em `public.pedido`); único junto com `rodada`. |
+| produto_id, produto_nome | string | Sim | De `public.pedido` e `public.produto` (§5.2). |
+| valor_carga | valor monetário | Sim | `public.pedido.valor_total`; ≥ 0. |
+| comprador_id, fornecedor_id | string | Sim | De `public.pedido`. |
+| tipo_carga | enum | Sim | `upper(public.produto.tipo_transporte_necessario)`: `"GRANEL"`, `"REFRIGERADO"`, `"CARGA_SECA"` ou `"PERIGOSO"`. O `tipoTransporte` do evento só é conferido pelo contrato. |
 | peso_kg | número (até 3 casas decimais) | Sim | `pesoKg` do evento; > 0. Guardado com 3 casas, como o contrato do grupo de Pedidos manda (gramas). |
 | origem_cidade, origem_uf, destino_cidade, destino_uf | string | Sim | Nome e UF da tabela de cidades (Apêndice A), não o texto recebido. |
 | origem_lat, origem_lon, destino_lat, destino_lon | número | Sim | Da tabela de cidades. |
 | distancia_km | número | Sim | Distância (glossário), 1 casa. |
-| data_coleta_prevista | data | Sim | Próximo dia útil da data UTC de `aberta_em` (RN-03). |
+| data_coleta_prevista | data | Sim | Próximo dia útil da data UTC de `aberta_em` (RN-03). Calculada na consulta. |
 | data_entrega_desejada | data ou `null` | Não | `dataEntregaDesejada` do evento. |
 | aberta_em | instante | Sim | Hora do módulo ao consumir o evento. |
 | prazo_decisao_em | instante | Sim | `aberta_em` + 12 h (RN-04). |
@@ -174,25 +194,27 @@ Os nomes abaixo são os da resposta da API (§7.2).
 | escolhida_por | string ou `null` | Não | `sub` de quem escolheu; `null` quando foi a rotina de prazos ou a troca de transportadora. |
 | escolhida_em | instante ou `null` | Não | Hora do módulo na escolha. |
 | status | enum | Sim | §6.2. Inicial `"ABERTA"`. |
-| rodada | inteiro | Sim | 1 na primeira solicitação do pedido; +1 em cada nova cotação depois do frete indisponível (RN-36). Único por (`pedido_id`, `rodada`). |
+| rodada | inteiro | Sim | 1 na primeira solicitação do pedido; +1 em cada nova cotação depois do frete indisponível (RN-36). Único por (`pedido_id`, `rodada`). Calculada na consulta: a posição da solicitação, por `aberta_em`, entre as do mesmo pedido. |
 
-Internos (não aparecem na API): `rodada_ate` (hora real da abertura + 10 s), `correlation_id` (do `pedido_criado`).
+Internos (não aparecem na API): `rodada_ate` (hora real da abertura + 10 s), `correlation_id` (do `pedido_criado`), `origem_id` e `destino_id` (endereços em `public.endereco`, §5.2).
 
 #### Cotacao
 
+A linha é gravada pelo `transportadoras-service` (`public.cotacao_frete` e `transportadoras.cotacao_frete_detalhe`) antes de o `cotacao_recebida` sair. Os valores vêm dessas tabelas, não do evento; o evento diz qual cotação aceitar (§6.2).
+
 | Atributo | Tipo | Obrigatório | Restrições / origem |
 |---|---|---|---|
-| id | string | Sim | `cotacaoId` do evento; único no serviço. |
-| transportadora_id | string | Sim | Do evento. |
-| transportadora_nome | string ou `null` | Não | Do evento. |
-| preco | valor monetário | Sim | > 0. |
-| prazo_dias | inteiro | Sim | Dias úteis; ≥ 1. |
-| data_entrega_prevista | data ou `null` | Não | Do evento. |
-| valida_ate | instante ou `null` | Não | Do evento. Informativo: não bloqueia a escolha. |
+| id | string | Sim | `cotacaoId` (UUID); único no serviço. |
+| transportadora_id | string | Sim | `public.cotacao_frete`. |
+| transportadora_nome | string ou `null` | Não | `public.empresa` da transportadora (nome fantasia ou razão social). |
+| preco | valor monetário | Sim | `valor_frete`; > 0. |
+| prazo_dias | inteiro | Sim | `prazo_entrega_dias`. Dias úteis; ≥ 1. |
+| data_entrega_prevista | data ou `null` | Não | Detalhe da cotação. |
+| valida_ate | instante ou `null` | Não | Detalhe da cotação. Informativo: não bloqueia a escolha. |
 | origem_cotacao | enum | Sim | `"SIMULADA"` (padrão quando ausente) ou `"DIGITADA"`. |
-| observacoes | string ou `null` | Não | Até 500 caracteres. |
-| status | enum | Sim | `"VALIDA"`, `"RECUSADA_TARDE"` (chegou com a solicitação fechada) ou `"VIAGEM_RECUSADA"` (a transportadora escolhida recusou a viagem). |
-| recebida_em | instante | Sim | Hora do módulo ao consumir. |
+| observacoes | string ou `null` | Não | Até 255 caracteres (o tamanho da coluna na 010). |
+| status | enum | Sim | `"VALIDA"`, `"RECUSADA_TARDE"` (chegou com a solicitação fechada) ou `"VIAGEM_RECUSADA"` (a transportadora escolhida recusou a viagem). A API só mostra cotações nesses três status. |
+| recebida_em | instante | Sim | `data_cotacao`: hora do módulo do `transportadoras-service` ao emitir. |
 
 #### Entrega
 
@@ -203,21 +225,21 @@ Internos (não aparecem na API): `rodada_ate` (hora real da abertura + 10 s), `c
 | tentativa | inteiro | Sim | 1 na primeira escolha da solicitação; +1 a cada troca de transportadora. Único por solicitação: recomeça em 1 na rodada seguinte (RN-36). |
 | status | enum | Sim | §6.2. Inicial `"AGUARDANDO_ALOCACAO"`. |
 | transportadora_id | string | Sim | Da cotação. |
-| transportadora_nome | string ou `null` | Não | Da cotação; atualizado por `VIAGEM_ALOCADA`. |
-| transportadora_telefone | string ou `null` | Não | `VIAGEM_ALOCADA`. |
+| transportadora_nome | string ou `null` | Não | `public.empresa` da transportadora. |
+| transportadora_telefone | string ou `null` | Não | `public.empresa` da transportadora. |
 | motorista_nome, motorista_telefone, motorista_cnh_mascarada | string ou `null` | Não | `VIAGEM_ALOCADA`. A CNH chega mascarada (`"*******3465"`); o número completo nunca entra neste serviço. Telefone e CNH saem na API conforme o perfil (RN-37). |
 | veiculo_placa, veiculo_tipo | string ou `null` | Não | `VIAGEM_ALOCADA`. |
 | coleta_prevista, coletada_em, previsao_chegada, entregue_em, posicao_em | instante ou `null` | Não | Eventos de rastreio. |
 | prazo_prometido | data ou `null` | Não | `data_entrega_prevista` da cotação escolhida. |
-| progresso | número | Sim | 0 a 1. Inicial 0. |
-| posicao_lat, posicao_lon | número ou `null` | Não | Última posição recebida. |
+| progresso | número | Sim | 0 a 1. Inicial 0. Calculado: o do último rastreio que trouxe `progresso`; 1 na entrega `ENTREGUE`. |
+| posicao_lat, posicao_lon | número ou `null` | Não | Calculada: a do último rastreio que trouxe posição (`posicao_em` = o `ocorridoEm` dele). |
 | rota | lista de `[lat, lon]` ou `null` | Não | `VIAGEM_ALOCADA`. |
-| com_ocorrencia | booleano | Sim | Inicial `false`; `true` depois de um rastreio `OCORRENCIA` ou de uma ocorrência reportada pela API-15. |
-| no_prazo | booleano ou `null` | Não | `ENTREGA_REALIZADA`. |
-| atraso_horas | número ou `null` | Não | `ENTREGA_REALIZADA`. |
+| com_ocorrencia | booleano | Sim | Calculado: `true` se a entrega tem um rastreio `OCORRENCIA` ou uma ocorrência reportada pela API-15. |
+| no_prazo | booleano ou `null` | Não | Calculado na entrega `ENTREGUE`: `entregue_em` até o fim do dia `prazo_prometido` no horário de Brasília (03:00 UTC do dia seguinte); sem `prazo_prometido`, true. `null` antes. |
+| atraso_horas | número ou `null` | Não | Calculado na entrega `ENTREGUE`: horas depois desse limite (0 quando no prazo), 1 casa. `null` antes. |
 | atualizado_em | instante | Sim | Hora real da última alteração (campo técnico). |
 
-Interno: `ultima_sequencia` (inteiro, inicial 0): maior `sequencia` de rastreio já aplicada.
+Interno: `ultima_sequencia` (inteiro, inicial 0): maior `sequencia` de rastreio já aplicada (calculada dos rastreios gravados).
 
 #### EventoRastreio
 
@@ -225,7 +247,7 @@ Interno: `ultima_sequencia` (inteiro, inicial 0): maior `sequencia` de rastreio 
 
 #### DesempenhoTransportadora
 
-`transportadora_id`, `nome`, `entregas`, `entregas_no_prazo`, `atraso_total_horas`. Uma linha por transportadora com pelo menos uma entrega concluída (RN-25).
+`transportadora_id`, `entregas`, `entregas_no_prazo`, `atraso_total_horas`. Calculado das entregas `ENTREGUE` (não é tabela): um item por transportadora com pelo menos uma entrega concluída (RN-25).
 
 #### Ocorrencia
 
@@ -237,7 +259,7 @@ Interno: `ultima_sequencia` (inteiro, inicial 0): maior `sequencia` de rastreio 
 | descricao | string | Sim | Sem os espaços das pontas; 1 a 500 caracteres depois de tirá-los (RN-33). |
 | ocorrida_em | instante | Sim | Hora do módulo ao reportar. |
 
-Internos (não aparecem na API): `entrega_id`, `pedido_id`, `autor_id` (`sub` de quem reportou).
+Internos (não aparecem na API): `entrega_id`, `autor_id` (`sub` de quem reportou).
 
 #### Notificacao
 
@@ -298,7 +320,7 @@ INDISPONIVEL e CANCELADA são finais para a solicitação; o pedido continua num
 
 ENTREGUE, CANCELADA e RECUSADA são finais. Rastreio de entrega encerrada é ignorado.
 
-**Cotação:** VALIDA → VIAGEM_RECUSADA (a transportadora recusou a viagem). RECUSADA_TARDE é final desde o recebimento.
+**Cotação:** EMITIDA (gravada pelo `transportadoras-service`) → VALIDA ou RECUSADA_TARDE (consumo do `cotacao_recebida`, gravação condicional `WHERE status = 'EMITIDA'`, RN-08) → VIAGEM_RECUSADA (a transportadora recusou a viagem). RECUSADA_TARDE é final desde o recebimento. Cotação `EMITIDA` não aparece na API.
 
 ## 7. Contratos de interface
 
@@ -888,6 +910,20 @@ Todos os CAs partem deste cenário e dizem só o que muda. Os CAs são verificad
 
 **S0 — ambiente.** Recém-criado (`docker compose down -v` e `docker compose up -d --build`), com os seeds 900 a 902 do `transportadoras-service`: transportadoras simuladas `transp-expressa`, `transp-economica`, `transp-graneleira`, `transp-frio` e `transp-perigosos`, e a transportadora não simulada `transp-rodovia`. Sem nenhuma entrega concluída (desempenho vazio). Relógio sem ajuste (fator 1).
 
+**Ids (desde a 1.14).** No banco do grupo de Banco, todo id é UUID (§5.2). Os CAs continuam usando nomes curtos, que são apelidos destes UUIDs: nas requisições, nos eventos e nas respostas vale o UUID.
+
+| Apelido nos CAs | UUID | Observação |
+|---|---|---|
+| `emp-comprador-1` | `c0000000-0000-4000-8000-000000000001` | AgroBrasil Compras (seed) |
+| `emp-comprador-2` | `c0000000-0000-4000-8000-000000000002` | Não precisa existir: só compara com o comprador da solicitação |
+| `emp-fornecedor-1` | `f0000000-0000-4000-8000-000000000001` | Fazenda Boa Safra (seed) |
+| `emp-portal` | `a0000000-0000-4000-8000-000000000001` | Portal B2B (seed) |
+| `transp-expressa`, `transp-economica`, `transp-graneleira`, `transp-frio`, `transp-perigosos`, `transp-rodovia` | `e0000000-0000-4000-8000-00000000000N`, com N = 1 a 6 nessa ordem | Transportadora e empresa têm o mesmo id; `emp-transp-rodovia` = `transp-rodovia` |
+| `transp-teste-a`, `transp-teste-b`, `transp-teste-c` | `e0000000-0000-4000-8000-00000000000a`, `...0b` e `...0c` | Gravadas pelo QA (cotações de teste, abaixo) |
+| `PED-10NN` | `9ed00000-0000-4000-8000-0000000010NN` | `PED-1001` = `9ed00000-0000-4000-8000-000000001001` |
+
+Os `sub` dos usuários (`usr-comprador-1` etc.) não mudam: o token do Identity não exige UUID neles.
+
 **T0 — hora de referência.** O pedido P-1 é consumido com a hora do módulo em `2026-11-10T12:00:00.000Z` (terça-feira). O relógio só anda para a frente (Q-02): num ambiente com outra hora, confira as mesmas relações a partir do `aberta_em` devolvido.
 
 **Usuários** (tokens RS256 do §7.1):
@@ -903,7 +939,7 @@ Todos os CAs partem deste cenário e dizem só o que muda. Os CAs são verificad
 
 Todos os tokens têm `iss` `"identity-service"`, `aud` `"b2b-platform"` e `view_mode` `"SINGLE"`; `platform_role` é `"NONE"`, exceto em U-ADM.
 
-**Pedidos de referência** (publicados em `pedido_criado`, envelope como no §7.3):
+**Pedidos de referência** (publicados em `pedido_criado`, envelope como no §7.3). Antes de publicar, o QA grava o pedido no `public`, como o grupo de Pedidos (RN-01): produto (com `tipo_transporte_necessario`), processo de negociação, endereço de destino e pedido. Os comandos estão em `comum/comum/ferramentas/pedido_no_public.py`; `python -m comum.ferramentas.publicar_pedido_falso --pedido-id <UUID>` grava e publica de uma vez. Sem isso, o pedido vai para a DLT (CA-95).
 
 | Nome | `pedidoId` | Carga | Rota | Resultado esperado |
 |---|---|---|---|---|
@@ -920,7 +956,7 @@ Os demais campos de P-2 são iguais aos de P-1. Pedidos extras usam o mesmo form
 | C-GRA | `transp-graneleira` | 7113.3 | 5 | `2026-11-18` | 0.1417 |
 | C-EXP | `transp-expressa` | 9026.18 | 4 | `2026-11-17` | 0.1799 |
 
-**Cotações de teste** (publicadas pelo QA em `cotacao_recebida`, com `cotacaoId` UUID novo, `transportadoraNome` `"Teste A"`, `"Teste B"` ou `"Teste C"` e `origemCotacao` `"DIGITADA"`). As transportadoras `transp-teste-*` não existem no `transportadoras-service`, então nenhuma viagem é simulada para elas: o QA publica o rastreio.
+**Cotações de teste** (publicadas pelo QA em `cotacao_recebida`, com `cotacaoId` UUID novo, `transportadoraNome` `"Teste A"`, `"Teste B"` ou `"Teste C"` e `origemCotacao` `"DIGITADA"`). As transportadoras `transp-teste-*` não existem no `transportadoras-service`, então nenhuma viagem é simulada para elas: o QA publica o rastreio. Desde a 1.14, a cotação precisa estar no banco antes do evento (RN-08): o QA grava uma vez a empresa e a transportadora de teste (`public.empresa`, com o nome no `nome_fantasia`, e `public.transportadora`) e, para cada cotação, a linha em `public.cotacao_frete` (status `EMITIDA`, `valor_frete` = `preco`, `prazo_entrega_dias` = `prazoDias`) e a de `transportadoras.cotacao_frete_detalhe` (`data_entrega_prevista`, `valida_ate`, `origem_cotacao` `"DIGITADA"`), e então publica o `cotacao_recebida` com o mesmo `cotacaoId`. Exemplo em `testes_integracao/test_cotacao_no_public.py`.
 
 | Nome | `transportadora_id` | `preco` | `prazoDias` | `dataEntregaPrevista` |
 |---|---|---|---|---|
@@ -1011,14 +1047,20 @@ Cenário: Cotações automáticas deixam a solicitação COTADA
 # CA-10
 Cenário: Segunda cotação da mesma transportadora é ignorada
   Dado S-1 com C-ECO
-  Quando uma cotacao_recebida com outro eventId e outro cotacaoId, solicitacaoFreteId de S-1, transportadoraId "transp-economica" e preco 1.00 é publicada
+  E uma linha em public.cotacao_frete com outro id, solicitacao_frete_id de S-1, transportadora_id "transp-economica", valor_frete 1.00 e status "EMITIDA"
+  Quando uma cotacao_recebida com outro eventId, o cotacaoId dessa linha, solicitacaoFreteId de S-1, transportadoraId "transp-economica" e preco 1.00 é publicada
   Então S-1 continua com uma cotação de "transp-economica", com preco 6156.86
+  E a linha nova continua com status "EMITIDA" e não aparece na API-05
   E não há mensagem em "logistica.dlt"
 
 # CA-11
 Cenário: Cotação de solicitação desconhecida vai para a DLT
-  Quando uma cotacao_recebida com solicitacaoFreteId "nao-existe" é publicada
-  Então há uma mensagem em "logistica.dlt" com failedAtAttempt 1 e error "Solicitação desconhecida: nao-existe"
+  Quando uma cotacao_recebida com solicitacaoFreteId "00000000-0000-4000-8000-000000000000" é publicada
+  Então há uma mensagem em "logistica.dlt" com failedAtAttempt 1 e error "Solicitação desconhecida: 00000000-0000-4000-8000-000000000000"
+  Quando o solicitacaoFreteId é "nao-existe"
+  Então o error é "solicitacaoFreteId não é um UUID: 'nao-existe'"
+  Quando a cotacao_recebida é de S-1, com um cotacaoId UUID novo que não está em public.cotacao_frete
+  Então o error é "Cotação desconhecida em public.cotacao_frete: <cotacaoId>" e S-1 não ganha cotação
 
 # CA-12
 Cenário: Cotação que chega depois da escolha é guardada como tardia
@@ -1437,8 +1479,10 @@ Cenário: Rastreio de entrega encerrada é ignorado
 
 # CA-50
 Cenário: Rastreio inválido vai para a DLT
-  Quando é publicado um rastreio com entregaId "nao-existe"
-  Então há uma mensagem em "logistica.dlt" com failedAtAttempt 1 e error "Entrega desconhecida: nao-existe"
+  Quando é publicado um rastreio com entregaId "00000000-0000-4000-8000-000000000000"
+  Então há uma mensagem em "logistica.dlt" com failedAtAttempt 1 e error "Entrega desconhecida: 00000000-0000-4000-8000-000000000000"
+  Quando o entregaId é "nao-existe"
+  Então o error é "entregaId não é um UUID: 'nao-existe'"
   Quando é publicado um rastreio com tipo "TELEPORTE", ou tipo "VIAGEM_ALOCADA" sem motorista, ou tipo "VIAGEM_ALOCADA" sem posicao
   Então há uma mensagem em "logistica.dlt" com failedAtAttempt 1 e error começando com "Payload de rastreio_atualizado fora do contrato:"
 ```
@@ -1536,6 +1580,28 @@ Cenário: Peso da carga com até 3 casas decimais
   Então a solicitação é aberta com peso_kg 0.001, a transportadora recebe pesoKg 0.001 e as transportadoras simuladas cotam
   Quando P-1 é publicado com pedidoId "PED-1021" e pesoKg 0.0001
   Então em até 10 s há uma mensagem em "logistica.dlt" com failedAtAttempt 1 e error "pesoKg com mais de 3 casas decimais: 0.0001", e nenhuma solicitação para "PED-1021"
+
+# CA-94
+Cenário: pedidoId que não é UUID vai para a DLT
+  Quando P-1 é publicado com pedidoId "PED-1"
+  Então em até 5 s há uma mensagem em "logistica.dlt" com chave "PED-1", failedAtAttempt 1 e error "pedidoId não é um UUID: 'PED-1'"
+  E nenhuma solicitação é aberta
+
+# CA-95
+Cenário: Pedido que não está em public.pedido vai para a DLT
+  Quando P-1 é publicado com pedidoId "PED-1022" sem antes gravar o pedido no public
+  Então em até 5 s há uma mensagem em "logistica.dlt" com chave "PED-1022", failedAtAttempt 1 e error começando com "O pedido PED-1022 não existe em public.pedido"
+  E nenhuma solicitação existe para "PED-1022"
+  Quando o pedido é gravado no public e o mesmo pedido_criado é publicado com outro eventId
+  Então a solicitação abre normalmente (o primeiro evento não deixou nada gravado)
+
+# CA-96
+Cenário: Id que não é UUID na rota responde como inexistente
+  Quando U-COMP consulta GET /api/v1/logistica/solicitacoes/abc, GET /api/v1/logistica/entregas/abc ou GET /api/v1/logistica/pedidos/abc/entrega
+  Então as respostas são 404 com codigo "SOLICITACAO_NAO_ENCONTRADA", "ENTREGA_NAO_ENCONTRADA" e "ENTREGA_NAO_ENCONTRADA"
+  Quando U-COMP consulta GET /api/v1/logistica/solicitacoes?pedido_id=abc
+  Então a resposta é 200 com total 0
+  E nenhuma resposta é 500
 ```
 
 ### RF-14 — Relógio do módulo
@@ -1851,14 +1917,14 @@ Cenário: Nenhuma transportadora com frota, abre a rodada seguinte
 
 | ID | Regra | Exemplo concreto |
 |---|---|---|
-| RN-01 | Origem e destino são procurados na tabela de 132 cidades (Apêndice A) pelo nome, sem diferenciar maiúsculas, acentos e espaços repetidos, e pela UF (exata, maiúscula, garantida pelo contrato). A solicitação grava o nome e a UF da tabela. Origem fora da tabela → DLT com `error` `"Cidade de origem desconhecida: <origem recebida>"`; depois, o mesmo para o destino. Depois das cidades, `pesoKg` com mais de 3 casas decimais (o contrato do grupo de Pedidos manda até 3, em gramas) → DLT na primeira tentativa, com `error` `"pesoKg com mais de 3 casas decimais: <peso recebido>"`; vale também para o `pesoKg` do fechamento (RN-35). | `"  sao   paulo "`/`SP` → São Paulo. `Atlântida`/`MT` → DLT. `pesoKg` 0.001 → solicitação com `peso_kg` 0.001; 0.0001 → DLT (CA-93). |
+| RN-01 | Origem e destino são procurados na tabela de 132 cidades (Apêndice A) pelo nome, sem diferenciar maiúsculas, acentos e espaços repetidos, e pela UF (exata, maiúscula, garantida pelo contrato). A solicitação grava o nome e a UF da tabela. Origem fora da tabela → DLT com `error` `"Cidade de origem desconhecida: <origem recebida>"`; depois, o mesmo para o destino. Depois das cidades, `pesoKg` com mais de 3 casas decimais (o contrato do grupo de Pedidos manda até 3, em gramas) → DLT na primeira tentativa, com `error` `"pesoKg com mais de 3 casas decimais: <peso recebido>"`; vale também para o `pesoKg` do fechamento (RN-35). Antes das cidades, `pedidoId` que não é UUID → DLT `"pedidoId não é um UUID: '<valor>'"`. Na abertura (depois da trava, do cancelamento e da RN-05), o pedido precisa estar em `public.pedido`, gravado pelo grupo de Pedidos antes do evento (§5.2): sem a linha → DLT `"O pedido <id> não existe em public.pedido (...)"`; produto sem `tipo_transporte_necessario` válido → DLT `"O produto <id> não tem um tipo de transporte válido em public.produto: ..."`. Comprador, fornecedor, produto, valor e tipo de carga vêm de `public.pedido` e `public.produto`; do evento valem a origem, o destino, o `pesoKg` e a `dataEntregaDesejada`. | `"  sao   paulo "`/`SP` → São Paulo. `Atlântida`/`MT` → DLT. `pesoKg` 0.001 → solicitação com `peso_kg` 0.001; 0.0001 → DLT (CA-93). `pedidoId` `"PED-1"` → DLT (CA-94). Pedido fora de `public.pedido` → DLT (CA-95). |
 | RN-02 | `distancia_km` = `arredondar(haversine × 1,3; 1 casa)`, com as coordenadas da tabela. | Sorriso/MT → Santos/SP: 2091.1. Rio Verde/GO → Paranaguá/PR: 1163.0. |
 | RN-03 | `data_coleta_prevista` = próximo dia útil da data **UTC** de `aberta_em`. | `2026-11-10T12:00Z` → `2026-11-11`; `2026-11-13T12:00Z` → `2026-11-16`. |
 | RN-04 | `prazo_decisao_em` = `aberta_em` + `PRAZO_DECISAO_SEGUNDOS` (43200 s = 12 h). | `2026-11-10T12:00:00.000Z` → `2026-11-11T00:00:00.000Z`. |
 | RN-05 | Há no máximo uma solicitação por `pedidoId` em cada rodada; as rodadas seguintes só abrem pela RN-36. Um segundo `pedido_criado` para o mesmo pedido, com outro `eventId`, é ignorado: não altera, não publica, não vai à DLT. | CA-03. |
 | RN-06 | `pedido_atualizado` CANCELADO de um pedido sem solicitação registra o cancelamento. Um `pedido_criado` posterior desse pedido não abre solicitação, não publica e não vai à DLT. Vale também quando os dois chegam ao mesmo tempo (RN-38). | CA-08, CA-92. |
-| RN-07 | Há no máximo uma cotação por (solicitação, transportadora). Uma segunda é ignorada e a primeira fica como está. | CA-10. |
-| RN-08 | A cotação recebida com a solicitação aberta tem `status` `"VALIDA"`; com a solicitação em qualquer outro status, `"RECUSADA_TARDE"`. Cotação tardia é guardada, aparece na API-05 e na API-07, e não pode ser escolhida. Solicitação inexistente → DLT `"Solicitação desconhecida: <id>"`. | CA-12. |
+| RN-07 | Há no máximo uma cotação por (solicitação, transportadora). Uma segunda é ignorada: fica `EMITIDA` em `public.cotacao_frete` e não aparece na API; a primeira fica como está. O `transportadoras-service` já dá o mesmo `cotacaoId` às duas (ESP-TRP-001, glossário), e o mesmo `cotacaoId` já aceito também é ignorado. | CA-10. |
+| RN-08 | A cotação recebida com a solicitação aberta tem `status` `"VALIDA"`; com a solicitação em qualquer outro status, `"RECUSADA_TARDE"`. Cotação tardia é guardada, aparece na API-05 e na API-07, e não pode ser escolhida. Solicitação inexistente → DLT `"Solicitação desconhecida: <id>"`. A cotação precisa estar em `public.cotacao_frete` com status `EMITIDA` (o `transportadoras-service` a grava antes de publicar, §5.2): sem a linha → DLT `"Cotação desconhecida em public.cotacao_frete: <id>"`. O `status` muda por gravação condicional (`WHERE status = 'EMITIDA'`). Preço, prazo e observações são os da linha, não os do evento. `solicitacaoFreteId` ou `cotacaoId` que não seja UUID → DLT (RN-30). | CA-11, CA-12. |
 | RN-09 | A primeira cotação válida muda a solicitação de `ABERTA` ou `SEM_COTACAO` para `COTADA`. | CA-09, CA-13. |
 | RN-10 | Rodada automática: uma solicitação `ABERTA` sem cotação passa a `SEM_COTACAO` quando a hora **real** alcança abertura + `RODADA_COTACAO_SEGUNDOS` (10 s). A rotina roda a cada 1 s. A rodada usa hora real porque é a espera técnica das respostas automáticas: no relógio acelerado, ela terminaria antes de as cotações chegarem. | CA-14. |
 | RN-11 | Quando `agora ≥ prazo_decisao_em` e a solicitação está `SEM_COTACAO`, ela passa a `INDISPONIVEL` e o serviço publica `frete_indisponivel` com motivo `SEM_COTACAO` e abre a rodada seguinte (RN-36). | CA-15, CA-87. |
@@ -1869,23 +1935,23 @@ Cenário: Nenhuma transportadora com frota, abre a rodada seguinte
 | RN-16 | Escolhem: o comprador cuja empresa é o `comprador_id` da solicitação, ou um admin. Outro comprador recebe 404 `SOLICITACAO_NAO_ENCONTRADA` (a existência não é revelada). Fornecedor e transportadora → 403. | CA-28. |
 | RN-17 | A escolha grava, na mesma transação: status `SELECIONADA`, `cotacao_escolhida_id`, `criterio`, `escolhida_por`, `escolhida_em` (hora do módulo); uma entrega com `tentativa` 1, status `AGUARDANDO_ALOCACAO` e `prazo_prometido` = `data_entrega_prevista` da cotação; e o `frete_selecionado` na outbox. | CA-21, CA-22. |
 | RN-18 | Quando `agora ≥ prazo_decisao_em` e a solicitação está `COTADA`, a rotina de prazos aplica a regra automática com `criterio` `AUTOMATICO_MENOR_PRECO` e `escolhida_por` `null`. Com duas cópias, cada solicitação é tratada por uma só (`FOR UPDATE SKIP LOCKED`). | CA-37. |
-| RN-19 | Visibilidade (glossário). O que não é visível responde 404, como se não existisse. As listas só contam o que é visível. | U-COMP2 não vê S-1. |
+| RN-19 | Visibilidade (glossário). O que não é visível responde 404, como se não existisse. As listas só contam o que é visível. Id no caminho que não é UUID responde o mesmo 404 de um id inexistente; filtro `pedido_id` que não é UUID devolve a lista vazia; empresa do token que não é UUID não vê nada (§5.2). | U-COMP2 não vê S-1. `GET /api/v1/logistica/solicitacoes/abc` → 404 (CA-96). |
 | RN-37 | Dados pessoais do motorista conforme o perfil (API-09, API-11 e documentos da API-16): o admin vê `motorista_telefone` e `motorista_cnh_mascarada`; o fornecedor vê o telefone (combina a coleta com o motorista), e a CNH sai `null`; o comprador não vê nenhum dos dois (sai `null`), como no mockup do grupo de UX, e fala com a transportadora pelo `transportadora_telefone`. O nome do motorista, a placa e o veículo aparecem para todos. | CA-91. |
 | RN-20 | Cancelamento: só age se `novoStatus` (ou, na falta, `status`) for `CANCELADO`, sem diferenciar maiúsculas. Solicitação aberta → `CANCELADA`. Entregas ativas do pedido → `CANCELADA`. Solicitação `SELECIONADA` continua `SELECIONADA`. Outros status do pedido são ignorados, sem DLT. | CA-41 a CA-43. |
-| RN-21 | Rastreio: entrega desconhecida → DLT `"Entrega desconhecida: <id>"`. `sequencia` ≤ última aplicada → ignorado. Entrega encerrada → ignorado. O evento ignorado não é gravado e não vai à DLT. A comparação de sequência vem antes da de status. | CA-46, CA-49. |
-| RN-22 | Efeito de cada `tipo` de rastreio aplicado: `VIAGEM_ALOCADA` → status `AGUARDANDO_COLETA`, grava motorista, veículo, `rota`, `coleta_prevista`, `previsao_chegada`, posição e `posicao_em` = `ocorridoEm`, `progresso` 0, e o nome e o telefone da transportadora se vierem; `COLETA_REALIZADA` → `EM_TRANSITO`, `coletada_em` = `ocorridoEm`, posição se vier; `POSICAO`, `PARADA` e `PREVISAO_ATUALIZADA` → posição, `posicao_em`, `progresso` e `previsao_chegada`; `OCORRENCIA` → `com_ocorrencia` = true; `ENTREGA_REALIZADA` → `ENTREGUE`, `entregue_em` = `ocorridoEm`, `no_prazo`, `atraso_horas`, `progresso` 1 e posição; `VIAGEM_RECUSADA` → RN-23. Todo rastreio aplicado é gravado em `eventos` (API-10). | CA-44 a CA-48. |
+| RN-21 | Rastreio: `entregaId` que não é UUID → DLT (RN-30); entrega desconhecida → DLT `"Entrega desconhecida: <id>"`. `sequencia` ≤ última aplicada → ignorado. Entrega encerrada → ignorado. O evento ignorado não é gravado e não vai à DLT. A comparação de sequência vem antes da de status. | CA-46, CA-49. |
+| RN-22 | Efeito de cada `tipo` de rastreio aplicado: `VIAGEM_ALOCADA` → status `AGUARDANDO_COLETA`, grava motorista, veículo, `rota`, `coleta_prevista` e `previsao_chegada` (o nome e o telefone da transportadora vêm de `public.empresa`, não do evento); `COLETA_REALIZADA` → `EM_TRANSITO`, `coletada_em` = `ocorridoEm`; `POSICAO`, `PARADA` e `PREVISAO_ATUALIZADA` → `previsao_chegada`; `OCORRENCIA` → nada além do registro; `ENTREGA_REALIZADA` → `ENTREGUE`, `entregue_em` = `ocorridoEm`; `VIAGEM_RECUSADA` → RN-23. Todo rastreio aplicado é gravado em `eventos` (API-10), e é dele que saem a posição, o `posicao_em`, o `progresso` (0 até o primeiro que o traga; 1 na `ENTREGUE`) e o `com_ocorrencia` = true de um `OCORRENCIA`. `no_prazo` e `atraso_horas` são calculados de `entregue_em` e `prazo_prometido` (§6.1). | CA-44 a CA-48. |
 | RN-23 | Recusa da viagem: a entrega vira `RECUSADA` e a cotação dela `VIAGEM_RECUSADA`. Entre as cotações `VALIDA` restantes, a regra automática escolhe a nova; a solicitação continua `SELECIONADA`, com a nova `cotacao_escolhida_id` e `criterio` `AUTOMATICO_MENOR_PRECO` (`escolhida_por` e `escolhida_em` não mudam). Cria-se uma entrega com `tentativa` + 1 e publica-se um novo `frete_selecionado`. A troca é condicional à cotação recusada ainda ser a escolhida: uma recusa repetida não troca de novo. | CA-51, CA-53. |
 | RN-24 | Se não restar cotação `VALIDA`, a solicitação passa a `INDISPONIVEL` e o serviço publica `frete_indisponivel` com motivo `SEM_TRANSPORTADORA_DISPONIVEL` e abre a rodada seguinte (RN-36). | CA-52, CA-88. |
-| RN-25 | Ao aplicar `ENTREGA_REALIZADA`, o desempenho da transportadora soma 1 em `entregas`, 1 em `entregas_no_prazo` se `noPrazo` for true, e `atrasoHoras` em `atraso_total_horas`; e o serviço publica `entrega_concluida`. | CA-48. |
+| RN-25 | Ao aplicar `ENTREGA_REALIZADA`, o serviço publica `entrega_concluida` (com o `noPrazo` e o `atrasoHoras` do rastreio). O desempenho da transportadora é calculado das entregas `ENTREGUE` dela: `entregas` conta as entregas, `entregas_no_prazo` as com `no_prazo` true e `atraso_total_horas` soma o `atraso_horas` (§6.1). Os dois cálculos usam o mesmo limite (o fim do dia prometido no horário de Brasília) e dão o mesmo resultado. | CA-48. |
 | RN-26 | Comparação (API-07): `preco_t_km` (glossário); selos calculados só entre cotações `VALIDA`, e empates ganham o selo juntos: `MAIS_BARATA` (menor preço), `MAIS_RAPIDA` (menor prazo), `MAIS_PONTUAL` (maior pontualidade, só se alguma tiver histórico), `RECOMENDADA_PELA_REGRA` (a que a regra automática escolheria, uma só); cotação não válida tem `selos` `[]`. `desempenho`: `entregas` (0 sem histórico), `pct_no_prazo` (4 casas ou `null`), `atraso_medio_horas` (`atraso_total_horas ÷ entregas`, 1 casa, ou `null`). `escolhida`: id = `cotacao_escolhida_id`. `podeEscolher`: status `COTADA` **e** `agora ≤ prazo_decisao_em` **e** perfil comprador ou admin. | CA-38 a CA-40. |
 | RN-27 | Relógio: `agora = base_virtual + (hora real − base_real) × fator`. O ajuste calcula a hora do módulo atual, soma `avancarHoras` e grava como nova `base_virtual`, com `base_real` = hora real, o novo `fator` e `versao` + 1. Nunca volta para trás. Dois ajustes simultâneos são serializados por trava no banco. | Fator 1 → 3600 às 12:10: `baseVirtual` 12:10, e 1 s real depois o módulo marca 13:10. |
 | RN-28 | Paginação: `page` ≥ 1 (padrão 1), `size` de 1 a 100 (padrão 10); fora disso → 422. Solicitações por `aberta_em` decrescente; entregas por criação decrescente. `total` conta os itens visíveis com os filtros aplicados. | `size=101` → 422. |
 | RN-29 | A API-08 omite entregas `RECUSADA`, a menos que `incluir_recusadas=true`; com `status` informado, vale só o filtro de status. A API-11 devolve a entrega da maior `rodada` do pedido que tenha entrega e, nela, a de maior `tentativa`, de qualquer status. | CA-51. |
-| RN-30 | Consumo: o `eventId` é gravado em `processed_events` na mesma transação do efeito; um `eventId` já gravado é ignorado. JSON ilegível, envelope incompleto (inclusive `eventId` que não seja texto de 1 a 64 caracteres e `correlationId` presente que não seja texto de até 128), payload fora do contrato ou referência inexistente (`EventoInvalido`) → DLT direto (`failedAtAttempt` 1). Outra falha → novas tentativas depois de 1 s, 2 s e 4 s; depois → DLT (`failedAtAttempt` 4). Mensagem com `eventId` que foi para a DLT por payload inválido fica marcada: uma cópia dela é ignorada. O offset só avança depois de processar ou de gravar na DLT; se o banco estiver fora, o consumidor espera e não perde a mensagem. | CA-61, CA-62. |
+| RN-30 | Consumo: o `eventId` é gravado em `processed_events` na mesma transação do efeito; um `eventId` já gravado é ignorado. JSON ilegível, envelope incompleto (inclusive `eventId` que não seja texto de 1 a 64 caracteres e `correlationId` presente que não seja texto de até 128), payload fora do contrato, id que não é UUID (`pedidoId`, `solicitacaoFreteId`, `cotacaoId`, `entregaId`; §5.2) ou referência inexistente (`EventoInvalido`) → DLT direto (`failedAtAttempt` 1). Outra falha → novas tentativas depois de 1 s, 2 s e 4 s; depois → DLT (`failedAtAttempt` 4). Mensagem com `eventId` que foi para a DLT por payload inválido fica marcada: uma cópia dela é ignorada. O offset só avança depois de processar ou de gravar na DLT; se o banco estiver fora, o consumidor espera e não perde a mensagem. | CA-61, CA-62. |
 | RN-31 | Requisição com erro (qualquer 4xx) não altera estado, não grava evento e não memoriza a `Idempotency-Key`. | CA-33. |
 | RN-32 | Notificações: gravadas na mesma transação da mudança, com `criada_em` = hora do módulo dessa mudança e `lida` false. Destinatário = (empresa, perfil): `comprador_id` com perfil comprador e `fornecedor_id` com perfil fornecedor. Transportadora e admin não recebem. Tipos, `titulo` (literal) e quem recebe: `COTACOES_DISPONIVEIS` "Cotações de frete disponíveis" (primeira cotação válida muda a solicitação para `COTADA`, RN-09) → comprador. `SEM_COTACAO` "Nenhuma transportadora cotou ainda" (RN-10) → os dois. `FRETE_ESCOLHIDO` "Frete escolhido" (RN-17 e RN-18) → fornecedor; também o comprador quando não foi ele quem escolheu (rotina de prazos ou admin). `FRETE_INDISPONIVEL` "Frete indisponível" (RN-11, RN-24) → os dois. `TRANSPORTADORA_TROCADA` "Transportadora trocada" (RN-23) → os dois. `MOTORISTA_ESCALADO` "Motorista escalado" (`VIAGEM_ALOCADA`) → os dois. `COLETA_REALIZADA` "Carga coletada" → os dois. `PREVISAO_ATUALIZADA` "Previsão de chegada alterada" → comprador. `ENTREGA_REALIZADA` "Entrega realizada" → os dois. `OCORRENCIA` "Ocorrência na entrega" (API-15) → a outra parte (quem reportou não recebe). Cancelamento (RN-20), rastreio `POSICAO`, `PARADA` e `OCORRENCIA`, e ajuste do relógio não geram notificação. Uma mudança que não acontece (mensagem ignorada, gravação condicional que perde) não gera notificação. A API-18 marca uma notificação e a API-19, todas as não lidas do destinatário. | CA-74 a CA-77, CA-89. |
 | RN-33 | Ocorrência (API-15): só comprador ou fornecedor, numa entrega visível (RN-19) com status diferente de `CANCELADA` e `RECUSADA` (entrega `ENTREGUE` aceita: avaria descoberta na chegada). `descricao`: os espaços das pontas são retirados antes de contar; de 1 a 500 caracteres depois disso (o limite do mockup do UX, UX-RAS-08). `tipo`: `ATRASO`, `AVARIA`, `DESVIO_ROTA` ou `OUTRO` (padrão `OUTRO`, que vale também para as ocorrências gravadas antes do campo existir). Grava `autor_papel` = perfil e `ocorrida_em` = hora do módulo; marca `com_ocorrencia` true; notifica a outra parte (RN-32), com o tipo entre parênteses na mensagem, em minúsculas ("(avaria na carga)"), menos para `OUTRO`. A API-14 e o campo `ocorrencias` da API-10 listam todas, por `ocorrida_em` crescente, para qualquer status da entrega. | "     " → 422; "  a  " → 201 com `descricao` "a"; entrega `CANCELADA` → 409. CA-78, CA-79, CA-90. |
-| RN-35 | Pedido de leilão (D26): o pedido nasce na abertura do leilão, e o comprador só é definido no fechamento (professor, 12/11/2026). Um `pedido_criado` sem `compradorId` ou sem `destino` (nulo, ausente ou vazio) é guardado em `pedido_aguardando`, sem solicitação. Um `pedido_atualizado` que não seja `CANCELADO` e traga `compradorId` ou `destino` é um fechamento, seja qual for o status (Q-13); dele valem `compradorId`, `destino`, `quantidade`, `pesoKg`, `valorTotal` e `dataEntregaDesejada` não nulos. Pedido e fechamento são guardados em separado e juntados com o fechamento por cima; um valor nulo nunca apaga outro. Quando há pedido e o resultado tem `compradorId` e `destino`, a solicitação abre (RF-01), com o `correlationId` do `pedido_criado`, e a linha é apagada. Fechamento de pedido que já tem solicitação, ou que foi cancelado, é ignorado. Cancelamento apaga a linha (RN-06 continua valendo). Cidade fora da tabela no fechamento → DLT na hora (RN-01). | P-L + F-L → solicitação com o comprador e o valor de F-L. CA-83 a CA-86. |
+| RN-35 | Pedido de leilão (D26): o pedido nasce na abertura do leilão, e o comprador só é definido no fechamento (professor, 12/11/2026). Um `pedido_criado` sem `compradorId` ou sem `destino` (nulo, ausente ou vazio) é guardado em `pedido_aguardando`, sem solicitação. Um `pedido_atualizado` que não seja `CANCELADO` e traga `compradorId` ou `destino` é um fechamento, seja qual for o status (Q-13); dele valem `compradorId`, `destino`, `quantidade`, `pesoKg`, `valorTotal` e `dataEntregaDesejada` não nulos. Pedido e fechamento são guardados em separado e juntados com o fechamento por cima; um valor nulo nunca apaga outro. Quando há pedido e o resultado tem `compradorId` e `destino`, a solicitação abre (RF-01), com o `correlationId` do `pedido_criado`, e a linha é apagada. Fechamento de pedido que já tem solicitação, ou que foi cancelado, é ignorado. Cancelamento apaga a linha (RN-06 continua valendo). Cidade fora da tabela no fechamento → DLT na hora (RN-01). Na abertura vale a RN-01: o pedido precisa estar em `public.pedido` (no leilão, o grupo de Pedidos o grava no fechamento), e comprador, fornecedor e valor da carga vêm de lá. | P-L + F-L → solicitação com o comprador e o valor de F-L. CA-83 a CA-86. |
 | RN-36 | Nova rodada (D27): o frete indisponível não encerra o pedido, porque o grupo de Pedidos não o cancela (a venda já foi concluída e o estoque já teve baixa; ESP-PED-001, RN-22 e D-05). Na mesma transação do `frete_indisponivel` (RN-11 ou RN-24), o serviço abre outra solicitação para o mesmo pedido, com `rodada` + 1 e a mesma carga (produto, valor, comprador, fornecedor, tipo, peso, origem, destino e `dataEntregaDesejada`). Tudo o mais recomeça como no RF-01: `id` novo, `aberta_em` = agora, coleta, prazo de 12 h, rodada de 10 s, status `ABERTA` e `solicitacao_frete_criada` com o `correlationId` do pedido e `rodada`. As entregas da nova rodada começam na `tentativa` 1. Não há limite de rodadas: sem cotação, cada rodada dura no mínimo os 10 s reais e as 12 h do módulo. O cancelamento (RN-20) age sobre a rodada mais recente. As notificações `SEM_COTACAO`, `FRETE_INDISPONIVEL` dizem que uma nova cotação foi aberta, e não que o pedido será cancelado. | S-2 sem cotação: no fim do prazo, S-2 fica `INDISPONIVEL` e a rodada 2 abre `ABERTA`. CA-87, CA-88. |
 | RN-34 | Documentos (API-16): PDF gerado na hora com os dados atuais da entrega (API-09), em qualquer status, inclusive `CANCELADA` e `ENTREGUE`. Todo documento tem, no cabeçalho, "Portal B2B - <título>", "Nº <número>" e "Emitido em <hora do módulo, horário de Brasília> (hora do módulo)", e a marca d'água "DOCUMENTO DEMONSTRATIVO - SEM VALOR FISCAL". Títulos: `cte` "CT-e - Conhecimento de Transporte Eletrônico"; `romaneio` "Romaneio de carga"; `nota-fiscal` "Nota fiscal de venda"; `comprovante-coleta` "Comprovante de coleta". Número = `int(sha1("<tipo>:<id da entrega>") em hexadecimal, 8 primeiros dígitos) mod 1000000`, com 6 dígitos (zeros à esquerda): o mesmo documento tem sempre o mesmo número. Campos ainda vazios aparecem como "a definir" (placa, motorista) ou "-". `comprovante-coleta` só existe com `coletada_em` preenchido; antes → 409 `DOCUMENTO_INDISPONIVEL`. | E-1: cte 154995, romaneio 154205, nota-fiscal 448765, comprovante-coleta 600897. CA-80, CA-81. |
 | RN-38 | Um pedido de cada vez: o `pedido_criado`, o `pedido_atualizado` (fechamento ou cancelamento) e o `rastreio_atualizado` de um mesmo pedido chegam por tópicos diferentes e podem ser tratados ao mesmo tempo pelas duas cópias. Cada um trava o pedido (trava consultiva do Postgres, `pg_advisory_xact_lock` sobre `"pedido:<pedidoId>"`, presa à transação) antes de ler ou gravar qualquer linha do pedido; o outro espera o commit. A rotina de prazos, que já travou a solicitação ao escolhê-la, só tenta a trava (`pg_try_advisory_xact_lock`): se o pedido estiver ocupado, deixa a solicitação para o segundo seguinte. Resultado: abertura e cancelamento simultâneos nunca deixam o pedido cancelado com frete aberto, e o cancelamento sempre vê a rodada nova aberta pelo frete indisponível (RN-36). | Abertura e cancelamento do mesmo pedido publicados juntos → solicitação `CANCELADA`, ou nenhuma solicitação e o cancelamento registrado. CA-92. |
@@ -1921,16 +1987,16 @@ Formato único (RFC 7807), com `Content-Type: application/problem+json`:
 | `PERFIL_AUSENTE` | 403 | `active_scope` desconhecido (ou, no formato HS256, `perfil` fora dos 4). |
 | `DADOS_INVALIDOS` | 422 | JSON ilegível; corpo, parâmetro ou cabeçalho fora das restrições. |
 | `IDEMPOTENCY_KEY_AUSENTE` | 400 | API-06 sem `Idempotency-Key` útil (RN-15). |
-| `SOLICITACAO_NAO_ENCONTRADA` | 404 | Solicitação inexistente ou não visível (RN-16, RN-19). |
-| `COTACAO_NAO_ENCONTRADA` | 404 | `cotacaoId` não é cotação `VALIDA` da solicitação. |
-| `ENTREGA_NAO_ENCONTRADA` | 404 | Entrega inexistente ou não visível; pedido sem entrega visível. |
+| `SOLICITACAO_NAO_ENCONTRADA` | 404 | Solicitação inexistente ou não visível (RN-16, RN-19); id que não é UUID. |
+| `COTACAO_NAO_ENCONTRADA` | 404 | `cotacaoId` não é cotação `VALIDA` da solicitação (inclusive quando não é UUID). |
+| `ENTREGA_NAO_ENCONTRADA` | 404 | Entrega inexistente ou não visível; pedido sem entrega visível; id da entrega ou do pedido que não é UUID. |
 | `FRETE_JA_ESCOLHIDO` | 409 | Solicitação `SELECIONADA`, ou outra escolha gravou primeiro (RN-14). |
 | `SEM_COTACAO_PARA_ESCOLHER` | 409 | Solicitação `ABERTA` ou `SEM_COTACAO`. |
 | `SOLICITACAO_ENCERRADA` | 409 | Solicitação `CANCELADA` ou `INDISPONIVEL`. |
 | `PRAZO_DE_ESCOLHA_ENCERRADO` | 409 | Escolha por `cotacaoId` com `agora > prazo_decisao_em` (RN-12). |
 | `ENTREGA_ENCERRADA` | 409 | API-15 numa entrega `CANCELADA` ou `RECUSADA` (RN-33). |
 | `DOCUMENTO_INDISPONIVEL` | 409 | API-16 `comprovante-coleta` antes da coleta (RN-34). |
-| `NOTIFICACAO_NAO_ENCONTRADA` | 404 | API-18 de notificação inexistente, de outra empresa ou de outro perfil. |
+| `NOTIFICACAO_NAO_ENCONTRADA` | 404 | API-18 de notificação inexistente, de outra empresa ou de outro perfil; id que não é UUID. |
 
 Respostas fora do catálogo, também em RFC 7807: rota inexistente → 404 com `codigo` `NAO_ENCONTRADO`; método não permitido → 405 com `codigo` `METODO_NAO_PERMITIDO`; falha não prevista → 500 com `codigo` `ERRO_INTERNO` e o `correlationId` para o suporte. `/docs` e `/openapi.json` ficam habilitados. A resposta 503 de `/health/ready` tem o corpo da API-02, não RFC 7807. Essas respostas não entram na conformidade.
 
@@ -2041,11 +2107,11 @@ O pedido de teste é criado pelo `pedidos-falso` (`POST /api/v1/pedidos-falso/pe
 
 | Requisito | Regras | Interfaces | Critérios de aceitação |
 |---|---|---|---|
-| RF-01 | RN-01 a RN-06, RN-30, RN-38 | `pedido_criado`, `solicitacao_frete_criada`, `logistica.dlt` | CA-01 a CA-08, CA-92, CA-93 |
+| RF-01 | RN-01 a RN-06, RN-30, RN-38 | `pedido_criado`, `solicitacao_frete_criada`, `logistica.dlt` | CA-01 a CA-08, CA-92 a CA-95 |
 | RF-02 | RN-07 a RN-09 | `cotacao_recebida`, API-05 | CA-09 a CA-13 |
 | RF-03 | RN-10 | Rotina de prazos | CA-14. Sem CA de erro: a rotina não recebe entrada do usuário |
 | RF-04 | RN-11 | Rotina de prazos, `frete_indisponivel` | CA-15 |
-| RF-05 | RN-19, RN-28 | API-04, API-05 | CA-16 a CA-20, CA-73 |
+| RF-05 | RN-19, RN-28 | API-04, API-05 | CA-16 a CA-20, CA-73, CA-96 |
 | RF-06 | RN-12, RN-14 a RN-17, RN-31 | API-06, `frete_selecionado` | CA-21 a CA-33 |
 | RF-07 | RN-13 a RN-17 | API-06 | CA-34 a CA-36. Erros compartilhados com RF-06 (CA-26 a CA-32) |
 | RF-08 | RN-13, RN-18 | Rotina de prazos, `frete_selecionado` | CA-37. Sem CA de erro: a rotina não recebe entrada; o conflito com o comprador está em CA-31 |
@@ -2055,10 +2121,10 @@ O pedido de teste é criado pelo `pedidos-falso` (`POST /api/v1/pedidos-falso/pe
 | RF-21 | RN-11, RN-24, RN-36 | Rotina de prazos, `rastreio_atualizado`, `frete_indisponivel`, `solicitacao_frete_criada`, API-04, API-11 | CA-87, CA-88 |
 | RF-11 | RN-21, RN-22, RN-25 | `rastreio_atualizado`, `entrega_concluida`, API-09, API-10 | CA-44 a CA-50 |
 | RF-12 | RN-23, RN-24 | `rastreio_atualizado`, `frete_selecionado`, `frete_indisponivel`, API-08, API-11 | CA-51 a CA-53 |
-| RF-13 | RN-19, RN-28, RN-29, RN-37 | API-08 a API-11 | CA-54, CA-55, CA-91 |
+| RF-13 | RN-19, RN-28, RN-29, RN-37 | API-08 a API-11 | CA-54, CA-55, CA-91, CA-96 |
 | RF-14 | RN-27 | API-12, API-13, `relogio_ajustado` | CA-56 a CA-59 |
 | RF-15 | — | API-01 a API-03 | CA-60. Sem CA de erro: rotas públicas sem entrada |
-| RF-16 | RN-30 | Todos os tópicos consumidos, `logistica.dlt` | CA-61, CA-62 (e CA-02, CA-04, CA-05, CA-11, CA-43, CA-50) |
+| RF-16 | RN-30 | Todos os tópicos consumidos, `logistica.dlt` | CA-61, CA-62 (e CA-02, CA-04, CA-05, CA-11, CA-43, CA-50, CA-94, CA-95) |
 | RF-17 | RN-28, RN-32 | API-17, API-18, API-19 (e as mudanças da RN-32) | CA-74 a CA-77, CA-89 |
 | RF-18 | RN-19, RN-32, RN-33 | API-14, API-15, API-10 | CA-78, CA-79, CA-90 |
 | RF-19 | RN-19, RN-34 | API-16 | CA-80, CA-81 |
@@ -2085,6 +2151,7 @@ Os CAs do token (CA-20) são cobertos pelos testes unitários de `comum/tests/te
 | Q-12 | Decisão | Hora real × hora do módulo. | Hora real só na rodada (RN-10), em `atualizado_em` e no `timestamp` do envelope. Todo o resto usa a hora do módulo. |
 | Q-13 | Decisão (D26) | Fechamento do leilão. | Definido pelo grupo de Pedidos (ESP-PED-001 v2.1, D-03, 19/11/2026): o `pedido_atualizado` `VENDA_CONCLUIDA` traz o `compradorId` sem destino, e o `AGUARDANDO_FRETE` traz a carga completa, com o destino. Pela RN-35, os campos se juntam e a solicitação abre no `AGUARDANDO_FRETE`. O `pedidos-falso` publica `AGUARDANDO_FRETE`. Os exemplos do grupo de Pedidos passam nos schemas deste serviço. |
 | Q-14 | Decisão (D27) | Frete indisponível depois da venda. | Pedido do grupo de Pedidos (issue #1 deste repositório, 23/11/2026): o pedido não é cancelado, e a logística abre uma nova solicitação (RN-36). O `pedidos-falso` deixou de cancelar o pedido ao receber `frete_indisponivel`. |
+| Q-15 | Decisão (L25, ADR-032) | Banco do grupo de Banco de Dados (BDSD, migração 010). | Adotado na v1.14 (09/12/2026): solicitação e cotação no `public`, só detalhes no schema `logistica`, ids UUID, pedido lido de `public.pedido` (§5.2). A 010 dá a cada serviço leitura de uma tabela de detalhe do outro, o que contraria a regra do kit (nenhum serviço lê o schema de outro); seguimos a 010, que tem precedência por ser o banco da AWS, e registramos a divergência em L25. |
 
 Q-03, Q-04, Q-05 e Q-11 têm decisão tomada e implementada; o que falta é a confirmação de outro grupo ou do professor. Se a confirmação vier diferente, esta especificação ganha uma nova versão.
 
@@ -2095,13 +2162,13 @@ Q-03, Q-04, Q-05 e Q-11 têm decisão tomada e implementada; o que falta é a co
 | String vazia ou só com espaços em campos obrigatórios | No evento, string vazia é inválida pelo contrato (`minLength` 1) e vai à DLT; string só com espaços passa no contrato (o nome de cidade só com espaços não é encontrado e vai à DLT pela RN-01). Na API-06, `Idempotency-Key` só com espaços equivale a ausente (400). Na API-15, `descricao` só com espaços tem tamanho 0 depois de tirar as pontas → 422. |
 | Cabeçalho opcional presente porém vazio | `X-Correlation-Id` vazio equivale a ausente (o serviço gera um). |
 | Mensagem duplicada **e** inválida | Envelope ilegível ou incompleto: cada cópia vai à DLT. Payload inválido com envelope completo: a primeira vai à DLT e marca o `eventId`; as cópias são ignoradas. |
-| Campo de chave/ID com tipo inesperado | No evento, `pedidoId` ou `solicitacaoFreteId` numérico é inválido pelo contrato → DLT. Na rota, o id é sempre texto; id inexistente → 404. |
-| `cotacaoId` repetido em outra solicitação | O banco recusa (`id` único); a mensagem vai à DLT depois das 3 retentativas. O `transportadoras-service` gera ids únicos por (solicitação, transportadora). |
+| Campo de chave/ID com tipo inesperado | No evento, `pedidoId` ou `solicitacaoFreteId` numérico é inválido pelo contrato → DLT; texto que não é UUID → DLT direto (RN-30). Na rota, o id é sempre texto; id inexistente ou que não é UUID → 404 (RN-19). |
+| `cotacaoId` de uma linha de outra solicitação | Ignorado, sem DLT: a gravação condicional (`id` e `solicitacao_frete_id`) não muda nada, e a linha existe. O `transportadoras-service` gera ids únicos por (solicitação, transportadora). |
 | Data/hora sem fuso horário | Nos eventos, o banco interpreta como UTC. A API desta especificação não recebe data/hora. |
 | Falha da porta de publicação / banco | Kafka fora: o evento espera na outbox (RNF-04). Banco fora: a API responde 500 `ERRO_INTERNO` depois de até 30 s; o consumidor espera e não confirma o offset. |
 | Rotas e métodos fora do contrato | 404 `NAO_ENCONTRADO` e 405 `METODO_NAO_PERMITIDO`, em RFC 7807 (§10). |
 | Rastreio com `sequencia` igual à última, mas conteúdo diferente | Ignorado (RN-21). |
-| Entrega atrasada por menos de 3 minutos | `noPrazo` false e `atrasoHoras` 0.0 (arredondamento a 1 casa). O serviço copia os dois valores do rastreio. |
+| Entrega atrasada por menos de 3 minutos | `no_prazo` false e `atraso_horas` 0.0 (arredondamento a 1 casa). O serviço calcula os dois com a mesma regra do `transportadoras-service` (§6.1); o `entrega_concluida` leva os do rastreio. |
 | `eventType` diferente do tópico | Ignorado: vale o tópico. |
 
 ## 14. Checklist de prontidão (Definition of Ready) — preenchido pelo QA
@@ -2124,6 +2191,7 @@ Q-03, Q-04, Q-05 e Q-11 têm decisão tomada e implementada; o que falta é a co
 
 | Versão | Data | Autor | Mudança |
 |---|---|---|---|
+| 1.14 | 2026-12-09 | Grupo 5 | Banco do grupo de Banco de Dados (BDSD, migração 010; L25, ADR-032). Na AWS, toda rota que usava a solicitação ou a cotação respondia 500, porque as tabelas mudaram (validação do QA de 09/12). §5 e §5.2 (nova): solicitação e cotação no `public`, detalhes no schema `logistica`, ids UUID. §6.1: comprador, fornecedor, produto, valor e tipo de carga vêm de `public.pedido` e `public.produto`; nome e telefone da transportadora, de `public.empresa`; rodada, coleta, posição, progresso, `com_ocorrencia`, `no_prazo`, `atraso_horas` e desempenho são calculados; `observacoes` até 255 caracteres. §6.2: a cotação nasce `EMITIDA` no `transportadoras-service`. RN-01: `pedidoId` UUID e pedido em `public.pedido` (CA-94, CA-95). RN-07 e RN-08: a cotação precisa estar em `public.cotacao_frete`; uma segunda da mesma transportadora fica `EMITIDA` (CA-10, CA-11). RN-19 e §10: id que não é UUID responde 404 (CA-96). RN-21, RN-22, RN-25, RN-30, RN-35, §8.0 (apelidos dos ids e dados que o QA grava antes dos eventos), §13 (Q-15) e §13.1. Os campos e os códigos de erro da API não mudaram. |
 | 1.13 | 2026-12-07 | Grupo 5 | Teste com o token real do Identity-Service: tolerância de relógio de 60 s em `iat` e `exp` (`JWT_TOLERANCIA_SEGUNDOS`; §6, §7.1 caso 4, §10, CA-20, RN-39). Sem ela, o token usado logo depois do login era recusado (o relógio do Docker estava 4 s atrás do Identity). |
 | 1.12 | 2026-12-07 | Grupo 5 | Rodada de QA de 04/12 (BUG-LOG-001 e BUG-LOG-003). §5: as dependências passam a ter versões exatas (`comum/versoes-fixas.txt`). Sem isso, um build limpo instalou fastapi 0.165.1 com opentelemetry-api 1.46.0, e toda rota respondia 500. A estrutura de arquivos lista `pedidos.py`, `notificacoes.py` e `documentos.py`, que estão no escopo (§3.1), e o `fpdf2` aponta para o §3.1. Configuração e §6: sem `AUTH_JWKS_URL`, o `JWT_JWKS_URL` (ou `JWKS_URL`) que a Infra passou a injetar na AWS é tentado primeiro. `GET /health/live`, igual ao `/health`, pedido pelo guia de deploy da Infra (API-01, CA-60). Sem mudança de campo, código de erro ou evento. |
 | 1.11 | 2026-12-03 | Grupo 5 | Configuração, §6 e §7.1 (caso 3): `AUTH_JWKS_URL` aceita vários endereços, tentados em ordem; o padrão inclui o servidor do grupo de Autenticação, porque na AWS o JWKS do gateway responde 502 (L23). Conexão com o Redpanda por `KAFKA_SECURITY_PROTOCOL` (TLS e usuário/senha, como a Infra preparou na AWS, L22). Sem mudança de rota, campo, código de erro ou evento. |
