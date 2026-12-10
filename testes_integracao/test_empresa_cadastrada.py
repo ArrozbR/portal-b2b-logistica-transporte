@@ -1,20 +1,23 @@
 """Empresa com escopo CARRIER no Identity-Service vira transportadora real (D28).
 
 O evento é publicado no formato do Identity-Service (EventOutbox.cs): envelope do kit,
-payload em camelCase com cópia em snake_case, e os campos repetidos na raiz. Como o
-Identity-Service, o teste grava a empresa em public.empresa antes de publicar (L25).
+payload em camelCase com cópia em snake_case, e os campos repetidos na raiz.
+
+A empresa precisa estar em public.empresa (L25). Quem a grava é o fornecimentos-service, ao
+consumir o mesmo evento (BDSD#27); o teste faz esse papel. Se o nosso consumidor chega antes,
+o evento é tentado de novo (1 s, 2 s e 4 s) e só então vai para a DLT.
 """
 
 import asyncio
+import random
+import time
 import uuid
 
-import random
-
-from apoio import TRANSPORTADORAS, _publicar, consultar, esperar, executar
+from apoio import TRANSPORTADORAS, _publicar, consultar, esperar, executar, mensagens_do_topico
 
 
 def gravar_empresa(tenant_id: str, nome: str) -> None:
-    """O que o Identity-Service grava em public.empresa antes de publicar o empresa_cadastrada."""
+    """O que o fornecimentos-service grava em public.empresa ao consumir o empresa_cadastrada."""
     cnpj = "".join(random.choice("0123456789") for _ in range(14))
     executar("INSERT INTO public.empresa (id, razao_social, cnpj, email, senha_hash) VALUES (%s, %s, %s, %s, %s)",
              (tenant_id, nome, cnpj, f"it-{tenant_id}@demo.grupo5", "sem-login-local"))
@@ -59,4 +62,30 @@ def test_empresa_sem_escopo_carrier_nao_vira_transportadora():
     asyncio.run(_publicar("empresa_cadastrada", evento))
     esperar(lambda: consultar("SELECT 1 FROM transportadoras.processed_events WHERE event_id = %s",
                               (evento["eventId"],)), mensagem="evento não foi processado")
+    assert transportadora(tenant_id) is None
+
+
+def test_empresa_gravada_logo_depois_do_evento_ainda_vira_transportadora():
+    """O fornecimentos-service grava a empresa depois que o nosso consumidor já leu o evento."""
+    tenant_id = str(uuid.uuid4())
+    evento = evento_da_autenticacao(tenant_id, "Transportes Atrasada Ltda", ["CARRIER"])
+    asyncio.run(_publicar("empresa_cadastrada", evento))
+    time.sleep(0.5)
+    gravar_empresa(tenant_id, "Transportes Atrasada Ltda")
+    criada = esperar(lambda: transportadora(tenant_id), segundos=20, mensagem="transportadora não foi criada")
+    assert criada["nome"] == "Transportes Atrasada Ltda" and criada["simulada"] is False
+    assert [m for m in mensagens_do_topico("transportadoras.dlt", tenant_id)
+            if m["payload"]["originalEvent"]["eventId"] == evento["eventId"]] == []
+
+
+def test_empresa_que_nunca_chega_ao_public_vai_para_a_dlt_depois_das_tentativas():
+    tenant_id = str(uuid.uuid4())
+    evento = evento_da_autenticacao(tenant_id, "Transportes Fantasma Ltda", ["CARRIER"])
+    asyncio.run(_publicar("empresa_cadastrada", evento))
+    na_dlt = esperar(lambda: [m for m in mensagens_do_topico("transportadoras.dlt", tenant_id)
+                              if m["payload"]["originalEvent"]["eventId"] == evento["eventId"]],
+                     segundos=30, mensagem="o evento não foi para a DLT")
+    erro = na_dlt[0]["payload"]
+    assert f"A empresa {tenant_id} ainda não está em public.empresa" in erro["error"]
+    assert erro["failedAtAttempt"] == 4
     assert transportadora(tenant_id) is None

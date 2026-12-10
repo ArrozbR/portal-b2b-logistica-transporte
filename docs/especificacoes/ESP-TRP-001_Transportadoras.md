@@ -5,7 +5,7 @@
 | Campo | Valor |
 |---|---|
 | Identificador | ESP-TRP-001 |
-| Versão | 1.10 |
+| Versão | 1.11 |
 | Status | Em revisão (aguarda o gate G1 do grupo de Teste e Qualidade) |
 | Serviço / Bounded context | `transportadoras-service`: transportadoras homologadas, frota, cotação, escala e viagem simulada. Grupo 5 (Logística e Transporte) do Portal B2B Distribuído |
 | Autores (PO / Dev / QA) | Grupo 5 — Logística e Transporte (PO e Dev). Revisão de QA: grupo de Teste e Qualidade |
@@ -376,7 +376,7 @@ Mesmo objeto de um item da API-04.
 
 #### API-10 e API-14 — Listar motoristas e veículos
 
-Todos os da transportadora (ativos e inativos), motoristas por `nome` e veículos por `placa`, crescentes. Itens como as respostas da API-11 e da API-15.
+Todos os da transportadora (ativos e inativos), motoristas por `nome` e veículos por `placa`, crescentes. Lista paginada como as outras (`?page=&size=`): `{"items": [...], "page": 1, "size": 10, "total": 2}` (`size` padrão 10, máximo 100), com cada item igual à resposta da API-11 (motorista) ou da API-15 (veículo). Desativar (API-13 e API-17) é definitivo: a API-12 e a API-16 não mudam `ativo`, e o item desativado continua contando na unicidade da CNH e da placa (RN-18).
 
 #### API-11 e API-12 — Cadastrar e alterar motorista
 
@@ -1040,20 +1040,24 @@ Cenário: DLT do serviço
 ### RF-14 — Transportadora real a partir do cadastro da Autenticação
 
 - **Prioridade:** Should
-- **Enunciado (EARS):** Quando um `empresa_cadastrada` válido trouxer o escopo `CARRIER` e `status` `ACTIVE`, o serviço deve registrar uma transportadora real (`simulada` false) com `id` e `empresa_id` iguais ao `tenantId` e o nome igual ao `legalName`, com a regra de cotação padrão; se a transportadora já existir, deve só atualizar o nome.
+- **Enunciado (EARS):** Quando um `empresa_cadastrada` válido trouxer o escopo `CARRIER` e `status` `ACTIVE`, o serviço deve registrar uma transportadora real (`simulada` false) com `id` e `empresa_id` iguais ao `tenantId` e o nome de `public.empresa`, com a regra de cotação padrão; se a transportadora já existir, nada deve mudar. Se a empresa ainda não estiver em `public.empresa`, o serviço deve tentar o evento de novo antes de mandá-lo à DLT.
 - **Regras aplicáveis:** RN-22, RN-24
 - **Interface:** tópico `empresa_cadastrada`, API-05
 
 ```gherkin
 # CA-43
 Cenário: Empresa transportadora cadastrada na Autenticação
-  Dado a empresa "0190a000-0000-7000-8000-000000000099" em public.empresa, com razao_social "Transportes Teste Ltda" (o Identity-Service grava a empresa antes de publicar)
+  Dado a empresa "0190a000-0000-7000-8000-000000000099" em public.empresa, com razao_social "Transportes Teste Ltda" (gravada pelo fornecimentos-service, que consome o mesmo evento)
   Quando é publicado um empresa_cadastrada com tenantId "0190a000-0000-7000-8000-000000000099", legalName "Transportes Teste Ltda", status "ACTIVE" e scopes ["CARRIER"]
   Então existe a transportadora "0190a000-0000-7000-8000-000000000099", com empresa_id igual, nome "Transportes Teste Ltda", simulada false, tipos_carga com os 4 tipos e regra de cotação com km_por_dia 600
   E um usuário com token CARRIER e tenant_id "0190a000-0000-7000-8000-000000000099" recebe 200 na API-05 com esse nome
   Quando o mesmo evento é publicado com outro eventId e legalName "Transportes Teste S.A."
-  Então a transportadora continua uma só e o nome não muda: o nome é o de public.empresa, que é do Identity-Service
-  Quando é publicado um empresa_cadastrada com scopes ["CARRIER"] e um tenantId UUID que não está em public.empresa, ou com tenantId "emp-teste"
+  Então a transportadora continua uma só e o nome não muda: o nome é o de public.empresa
+  Quando é publicado um empresa_cadastrada com scopes ["CARRIER"] de um tenantId UUID novo, e a empresa só é gravada em public.empresa 0,5 s depois
+  Então a transportadora desse tenantId é criada e nada vai para "transportadoras.dlt"
+  Quando é publicado um empresa_cadastrada com scopes ["CARRIER"] e um tenantId UUID que nunca chega a public.empresa
+  Então, depois de 1 s, 2 s e 4 s de espera, há uma mensagem em "transportadoras.dlt" com failedAtAttempt 4 e error contendo "A empresa <tenantId> ainda não está em public.empresa", e nenhuma transportadora é criada
+  Quando é publicado um empresa_cadastrada com scopes ["CARRIER"] e tenantId "emp-teste"
   Então há uma mensagem em "transportadoras.dlt" com failedAtAttempt 1 e nenhuma transportadora é criada
 
 # CA-44
@@ -1091,7 +1095,7 @@ Cenário: Empresa que não transporta, suspensa ou incompleta
 | RN-21 | Relógio: grava o estado de `relogio_ajustado` só se a `versao` for maior que a gravada; mensagem repetida ou atrasada não muda nada. Quando grava, as viagens `AGENDADA` e `EM_TRANSITO` com o próximo passo no futuro passam a dar o próximo passo na hora, já na velocidade nova (RN-26). | CA-34, CA-46. |
 | RN-22 | Consumo: idempotente por `eventId`, com retentativas e DLT como na RN-30 da ESP-LOG-001, no tópico `transportadoras.dlt`. | CA-36. |
 | RN-23 | Requisição com erro (qualquer 4xx) não altera estado, não grava cotação nem evento. | CA-20. |
-| RN-24 | `empresa_cadastrada` (D28): empresa com `CARRIER` em `scopes` e `status` `ACTIVE` (ausente vale `ACTIVE`) vira transportadora com `id` = `empresa_id` = `tenantId` (ou `tenant_id`; UUID, senão DLT), gravada em `public.transportadora` (modal `RODOVIARIO`) e `transportadoras.transportadora_detalhe`. A empresa precisa estar em `public.empresa`, gravada pelo Identity-Service antes do evento (senão → DLT); o `nome` é o de lá (`nome_fantasia` ou `razao_social`), e o `legalName` (ou `legal_name`) só é conferido como presente; `simulada` false (cota digitando, RF-05), `tipos_carga` com os 4 tipos (o evento não informa quais cargas ela leva; só cota o que a frota comporta), `ufs_atendidas` nulo, `prob_atraso` 0.100 e regra de cotação padrão (`preco_minimo` 1000.00, `tarifa_km` 3.20, `tarifa_ton` 40.00, `km_por_dia` 600, `prazo_base_dias` 1; só o `km_por_dia` é usado, na viagem). Evento da mesma empresa com outro `eventId`: nada muda (o nome é do Identity, em `public.empresa`). Se a empresa já tem uma transportadora com outro id (criada por outro grupo), vale essa. Sem `CARRIER` ou com outro `status`: ignorado. Sem `scopes` (lista), sem `tenantId` ou sem `legalName`: DLT direto. Motoristas e veículos são cadastrados pela própria transportadora (RF-06, RF-07). | AgroLog (`CARRIER`) → transportadora real. CA-43, CA-44. |
+| RN-24 | `empresa_cadastrada` (D28): empresa com `CARRIER` em `scopes` e `status` `ACTIVE` (ausente vale `ACTIVE`) vira transportadora com `id` = `empresa_id` = `tenantId` (ou `tenant_id`; UUID, senão DLT), gravada em `public.transportadora` (modal `RODOVIARIO`) e `transportadoras.transportadora_detalhe`. A empresa precisa estar em `public.empresa`, que o fornecimentos-service grava ao consumir o mesmo evento (BDSD#27): se ainda não está lá, o evento é tentado de novo (1 s, 2 s e 4 s) e só então vai para a DLT (`failedAtAttempt` 4, `"A empresa <id> ainda não está em public.empresa"`); o `nome` é o de lá (`nome_fantasia` ou `razao_social`), e o `legalName` (ou `legal_name`) só é conferido como presente; `simulada` false (cota digitando, RF-05), `tipos_carga` com os 4 tipos (o evento não informa quais cargas ela leva; só cota o que a frota comporta), `ufs_atendidas` nulo, `prob_atraso` 0.100 e regra de cotação padrão (`preco_minimo` 1000.00, `tarifa_km` 3.20, `tarifa_ton` 40.00, `km_por_dia` 600, `prazo_base_dias` 1; só o `km_por_dia` é usado, na viagem). Evento da mesma empresa com outro `eventId`: nada muda (o nome é o de `public.empresa`). Se a empresa já tem uma transportadora com outro id (criada por outro grupo), vale essa. Sem `CARRIER` ou com outro `status`: ignorado. Sem `scopes` (lista), sem `tenantId` ou sem `legalName`: DLT direto. Motoristas e veículos são cadastrados pela própria transportadora (RF-06, RF-07). | AgroLog (`CARRIER`) → transportadora real. CA-43, CA-44. |
 | RN-25 | Rota (D9): o caminho mais curto, em km de estrada, pelos trechos de `comum/comum/dados/estradas.json` (traçado do OSRM sobre o OpenStreetMap entre cada cidade do Apêndice A da ESP-LOG-001 e as 5 vizinhas mais próximas, gerado uma vez pela ferramenta `gerar_estradas`). Começa no ponto da origem e termina no do destino da tabela. Sem caminho, ou com caminho mais longo que 2 vezes a `distancia_km` (travessia de balsa), a rota é a linha reta de 60 pontos. Preço e prazo continuam pela `distancia_km` (RN-02). | Sorriso a Santos: 216 pontos, ~2.115 km. Belém a Macapá: linha reta. CA-27, CA-46. |
 | RN-26 | Intervalo do passo da viagem (D10): `max(2, min(RASTREIO_INTERVALO_SEGUNDOS, 1800 ÷ fator))` segundos reais, ou seja, 30 min da hora do módulo, com no mínimo 2 s e no máximo 30 s reais. | Fator 1 → 30 s; 360 → 5 s; 3600 → 2 s. CA-28, CA-46. |
 
@@ -1257,6 +1261,7 @@ O CA-28 vem depois do CA-27 no RF-09 porque depende da escala. Os atributos inte
 
 | Versão | Data | Autor | Mudança |
 |---|---|---|---|
+| 1.11 | 2026-12-10 | Grupo 5 | Quem grava `public.empresa` passou a ser o fornecimentos-service, ao consumir o mesmo `empresa_cadastrada` (BDSD#27; o Identity-Service não grava fora do schema dele). Os dois consumidores correm juntos: empresa que ainda não está em `public.empresa` agora é tentada de novo (1 s, 2 s e 4 s) antes da DLT, que passa a ter `failedAtAttempt` 4 (RF-14, CA-43, RN-24). RF-14 corrigido: transportadora que já existe não muda (o CA-43 já dizia isso). API-10 e API-14: formato da lista e desativação definitiva escritos (pergunta do UX na issue #20 deles). Migração 021 do grupo de Banco (RLS por serviço no `public`, no RDS desde 10/12) conferida com o código: nenhuma mudança. |
 | 1.10 | 2026-12-09 | Grupo 5 | Banco do grupo de Banco de Dados (BDSD, migração 010; L25, ADR-032), como na ESP-LOG-001 1.14. §5: transportadora e cotação no `public`, solicitação lida do `public` (sem cópia), ids UUID (motorista e veículo gerados pelo banco). §8.0: apelidos dos ids e dados prévios. O nome da transportadora vem de `public.empresa`: um segundo `empresa_cadastrada` não muda nada (RN-24); `tenantId` precisa ser UUID e a empresa precisa estar em `public.empresa`. `observacoes` até 255 caracteres. §6.1 e §6.2: solicitação lida e estado calculado; nome e telefone da transportadora de `public.empresa`; viagem sem `pedido_id`, `transportadora_id`, `no_prazo` e `atraso_real_horas` gravados. RN-01, RN-06, RN-10, RN-18, RN-20 e RN-24 ajustadas. CA-01 e CA-02 com os `cotacaoId` novos; CA-30 (id que não é UUID → DLT), CA-31 e CA-43 reescritos; ids de motorista e veículo UUID no RF-06 e no RF-07. |
 | 1.9 | 2026-12-07 | Grupo 5 | A mesma mudança da ESP-LOG-001 1.13 (pacote `comum`): tolerância de relógio de 60 s no token (`JWT_TOLERANCIA_SEGUNDOS`). |
 | 1.8 | 2026-12-07 | Grupo 5 | A mesma mudança da ESP-LOG-001 1.12 (pacote `comum`): versões exatas das dependências (BUG-LOG-001 do QA) e o JWKS que a Infra injeta na AWS (`JWT_JWKS_URL`) tentado primeiro. A estrutura de arquivos lista `empresas.py`. `GET /health/live`, igual ao `/health` (API-01, CA-35). Sem mudança de campo, código de erro ou evento. |

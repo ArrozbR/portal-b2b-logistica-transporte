@@ -43,6 +43,16 @@ from .simulacao import (EstadoViagem, EventoViagem, cnh_permite, embaralhar, int
 
 log = logging.getLogger(__name__)
 
+
+class EmpresaAindaNaoGravada(Exception):
+    """A empresa do `empresa_cadastrada` ainda não está em public.empresa.
+
+    Quem grava a empresa é o fornecimentos-service, ao consumir o mesmo evento (BDSD#27): os dois
+    consumidores recebem o evento juntos, e o nosso pode chegar primeiro. Não é `EventoInvalido`:
+    o consumidor tenta de novo (1 s, 2 s e 4 s) e só depois manda à DLT.
+    """
+
+
 # Namespace fixo: a mesma solicitação + transportadora gera sempre o mesmo cotacaoId.
 NAMESPACE_COTACAO = uuid.UUID("6f1d2c3e-4b5a-4c7d-9e8f-0a1b2c3d4e5f")
 
@@ -502,18 +512,19 @@ class Transportadoras:
     async def registrar_empresa(self, conn: AsyncConnection, envelope: dict) -> str:
         """empresa_cadastrada do grupo de Autenticação: empresa com escopo CARRIER vira transportadora real.
 
-        No banco do grupo de Banco (L25), a empresa já está em public.empresa (o Identity-Service
-        a grava antes de publicar o evento) e a transportadora é public.transportadora, com o
-        mesmo id da empresa. Aqui se gravam a transportadora (se ainda não existe), o detalhe
-        (real, os quatro tipos de carga) e a regra padrão. O nome é o de public.empresa, do
-        Identity: um segundo evento da mesma empresa não muda nada.
+        No banco do grupo de Banco (L25), a transportadora é public.transportadora, com o mesmo id
+        da empresa, e a empresa é public.empresa, gravada pelo fornecimentos-service quando ele
+        consome este mesmo evento (BDSD#27). Por isso a empresa pode ainda não estar lá: o evento
+        é tentado de novo (EmpresaAindaNaoGravada) antes de ir para a DLT. Aqui se gravam a
+        transportadora (se ainda não existe), o detalhe (real, os quatro tipos de carga) e a
+        regra padrão. O nome é o de public.empresa: um segundo evento da mesma empresa não muda nada.
         """
         dados = transportadora_da_empresa(envelope["payload"])
         if dados is None:
             return "ignorada"  # empresa que não transporta
         if await buscar_um(conn, "SELECT 1 FROM public.empresa WHERE id = %s", (dados["empresa_id"],)) is None:
-            raise EventoInvalido(f"A empresa {dados['empresa_id']} não existe em public.empresa (o Identity-Service "
-                                 "grava a empresa antes de publicar o evento)")
+            raise EmpresaAindaNaoGravada(f"A empresa {dados['empresa_id']} ainda não está em public.empresa "
+                                         "(quem a grava é o fornecimentos-service, ao consumir este mesmo evento)")
         await conn.execute("""
             INSERT INTO public.transportadora (id, empresa_id, modal_transporte) VALUES (%s, %s, 'RODOVIARIO')
             ON CONFLICT DO NOTHING
