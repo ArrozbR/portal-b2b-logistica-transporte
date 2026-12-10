@@ -38,6 +38,13 @@ env:
   AWS_REGION: us-east-2
   ENVIRONMENT: integracao
 
+# Um deploy deste serviço por vez: o seguinte espera o atual terminar (issue #17 do kit).
+# Grupo por workflow: os dois serviços sobem juntos quando o comum/ muda, e um grupo único
+# do repositório cancelaria um deles se chegasse um terceiro push.
+concurrency:
+  group: deploy-${{ github.workflow }}
+  cancel-in-progress: false
+
 jobs:
   build-and-deploy:
     name: Build, Trivy Scan, Push ECR e Rolling Update (app1 -> app2)
@@ -73,7 +80,7 @@ jobs:
         env:
           ECR_REGISTRY: ${{ steps.login-ecr.outputs.registry }}
         run: |
-          IMAGE_TAG="run-${GITHUB_RUN_NUMBER}-${GITHUB_SHA::7}"
+          IMAGE_TAG="run-${GITHUB_RUN_NUMBER}-${GITHUB_RUN_ATTEMPT}-${GITHUB_SHA::7}"  # tentativa na tag: o Re-run não repete tag no ECR
           FULL_IMAGE="${ECR_REGISTRY}/portal-b2b/${SERVICE_NAME}:${IMAGE_TAG}"
           echo "image_tag=${IMAGE_TAG}" >> "$GITHUB_OUTPUT"
           echo "full_image=${FULL_IMAGE}" >> "$GITHUB_OUTPUT"
