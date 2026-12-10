@@ -324,6 +324,8 @@ ENTREGUE, CANCELADA e RECUSADA são finais. Rastreio de entrega encerrada é ign
 
 ## 7. Contratos de interface
 
+Nos exemplos, os ids de pedido, empresa e transportadora aparecem pelos apelidos do §8.0; no ambiente, são UUIDs. Os `cotacaoId` são os da fórmula da ESP-TRP-001 (glossário), já com o `transportadoraId` em UUID.
+
 ### 7.1 Autenticação e contexto da requisição
 
 Toda rota, exceto as públicas, exige `Authorization: Bearer <token>`. Rotas públicas: `/health`, `/health/live`, `/health/ready`, `/metrics`, `/docs` e `/openapi.json`.
@@ -448,7 +450,7 @@ Os campos da API-04 e mais `cotacoes`, ordenadas por `preco` e depois `prazo_dia
   "status": "COTADA",
   "cotacoes": [
     {
-      "id": "3996972a-f710-5b2d-bb56-e01716c4cf05",
+      "id": "09544f88-9d44-558d-8739-f6b48ddc6fa0",
       "transportadora_id": "transp-economica",
       "transportadora_nome": "Econômica Transportes",
       "preco": 6156.86,
@@ -461,7 +463,7 @@ Os campos da API-04 e mais `cotacoes`, ordenadas por `preco` e depois `prazo_dia
       "recebida_em": "2026-11-10T12:00:00.400Z"
     },
     {
-      "id": "1613289a-100e-598d-bc42-9b1f9f1d2293",
+      "id": "e4914b16-7f69-5c4b-ada6-0250677f823a",
       "transportadora_id": "transp-graneleira",
       "transportadora_nome": "Graneleira Centro-Oeste",
       "preco": 7113.3,
@@ -474,7 +476,7 @@ Os campos da API-04 e mais `cotacoes`, ordenadas por `preco` e depois `prazo_dia
       "recebida_em": "2026-11-10T12:00:00.410Z"
     },
     {
-      "id": "c5d00486-d2af-5884-8ed9-0a0dafa8c84d",
+      "id": "2182fc05-93f2-5f07-bb55-b8253a17200a",
       "transportadora_id": "transp-expressa",
       "transportadora_nome": "Expressa Cargas Rápidas",
       "preco": 9026.18,
@@ -496,7 +498,7 @@ Cabeçalhos: `Authorization`, `Idempotency-Key` (obrigatório, até 100 caracter
 
 Requisição, uma das duas formas (exatamente um dos dois campos):
 ```json
-{"cotacaoId": "1613289a-100e-598d-bc42-9b1f9f1d2293"}
+{"cotacaoId": "e4914b16-7f69-5c4b-ada6-0250677f823a"}
 ```
 ```json
 {"modo": "AUTOMATICO"}
@@ -509,7 +511,7 @@ Resposta 200: o payload do `frete_selecionado` (§7.4) mais `transportadoraNome`
   "solicitacaoFreteId": "5c0e7b9a-3d2f-4e8a-9b1c-7f6a2d4e8c10",
   "entregaId": "e7a41c22-6b0d-4f3e-8a5c-1d9b2e7f4a63",
   "tentativa": 1,
-  "cotacaoId": "1613289a-100e-598d-bc42-9b1f9f1d2293",
+  "cotacaoId": "e4914b16-7f69-5c4b-ada6-0250677f823a",
   "transportadoraId": "transp-graneleira",
   "preco": 7113.3,
   "prazoDias": 5,
@@ -528,7 +530,7 @@ No replay (RN-15), o corpo tem os mesmos campos e valores (a ordem das chaves po
   "solicitacao": { "id": "5c0e7b9a-3d2f-4e8a-9b1c-7f6a2d4e8c10", "...": "(campos da API-04)", "status": "COTADA" },
   "cotacoes": [
     {
-      "id": "3996972a-f710-5b2d-bb56-e01716c4cf05",
+      "id": "09544f88-9d44-558d-8739-f6b48ddc6fa0",
       "transportadora_id": "transp-economica",
       "transportadora_nome": "Econômica Transportes",
       "preco": 6156.86,
@@ -596,7 +598,7 @@ Parâmetros: `status` (opcional, um dos 6 status da entrega), `incluir_recusadas
   "tentativa": 1,
   "status": "AGUARDANDO_COLETA",
   "solicitacao_id": "5c0e7b9a-3d2f-4e8a-9b1c-7f6a2d4e8c10",
-  "cotacao_id": "1613289a-100e-598d-bc42-9b1f9f1d2293",
+  "cotacao_id": "e4914b16-7f69-5c4b-ada6-0250677f823a",
   "transportadora_id": "transp-graneleira",
   "transportadora_nome": "Graneleira Centro-Oeste",
   "transportadora_telefone": "(65) 4000-1003",

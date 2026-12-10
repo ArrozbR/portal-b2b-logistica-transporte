@@ -2,7 +2,7 @@
 
 Microsserviços de **Logística** e **Transportadoras** do Portal B2B Distribuído, trabalho da disciplina de Sistemas Distribuídos (2026). O grupo cuida do que acontece depois que o pedido é criado: cotar o frete com as transportadoras, comparar as propostas, escolher a vencedora e acompanhar a entrega num mapa até a chegada.
 
-> **Situação:** etapas 1 a 5 concluídas e validadas no Docker. O pedido entra, as transportadoras cotam (sozinhas ou digitando), o comprador compara e escolhe pela tela, o motorista é escalado e o caminhão anda no mapa até a entrega, com ranking, documentos e ocorrências, em <http://localhost:8088>. Os 3 cenários distribuídos (mensagem duplicada, escolhas simultâneas e cópia caindo) têm teste automático, o teste de carga passa no critério do kit e o [relatório técnico](docs/07-relatorio-tecnico.md) reúne as decisões em ADRs. As especificações [ESP-LOG-001](docs/especificacoes/ESP-LOG-001_Logistica.md) e [ESP-TRP-001](docs/especificacoes/ESP-TRP-001_Transportadoras.md), no modelo do grupo de Teste e Qualidade, estão escritas e aguardam a revisão deles. O fluxo segue o que o grupo de Pedidos definiu ([issue #1](https://github.com/ArrozbR/portal-b2b-logistica-transporte/issues/1)): o frete começa quando o pedido tem comprador e destino (`pedido_atualizado` `AGUARDANDO_FRETE`), e o frete indisponível abre uma nova cotação em vez de cancelar o pedido. Os slides estão prontos; falta o ensaio da apresentação. O QA aprovou com ressalvas no reteste de 07/12/2026 (252 de 252 testes). Na AWS, os serviços sobem, mas o banco de lá segue o modelo do grupo de Banco de Dados (L25): falta adaptar a parte de banco dos dois serviços, e a demonstração completa é no ambiente local. **Decisões em [Pauta de decisões](docs/06-pauta-de-decisoes.md); explicações do código em [`docs/explicacoes/`](docs/explicacoes/).**
+> **Situação:** etapas 1 a 5 concluídas e validadas no Docker. O pedido entra, as transportadoras cotam (sozinhas ou digitando), o comprador compara e escolhe pela tela, o motorista é escalado e o caminhão anda no mapa até a entrega, com ranking, documentos e ocorrências, em <http://localhost:8088>. Os 3 cenários distribuídos (mensagem duplicada, escolhas simultâneas e cópia caindo) têm teste automático, o teste de carga passa no critério do kit e o [relatório técnico](docs/07-relatorio-tecnico.md) reúne as decisões em ADRs. As especificações [ESP-LOG-001](docs/especificacoes/ESP-LOG-001_Logistica.md) e [ESP-TRP-001](docs/especificacoes/ESP-TRP-001_Transportadoras.md), no modelo do grupo de Teste e Qualidade, estão escritas e aguardam a revisão deles. O fluxo segue o que o grupo de Pedidos definiu ([issue #1](https://github.com/ArrozbR/portal-b2b-logistica-transporte/issues/1)): o frete começa quando o pedido tem comprador e destino (`pedido_atualizado` `AGUARDANDO_FRETE`), e o frete indisponível abre uma nova cotação em vez de cancelar o pedido. Os slides estão prontos; falta o ensaio da apresentação. O QA aprovou com ressalvas no reteste de 07/12/2026 (252 de 252 testes) e aprovou o relatório diário de 09/12/2026 na AWS (26 de 26 verificações). Desde 09/12/2026, os dois serviços usam o banco do grupo de Banco de Dados (L25, [explicação 24](docs/explicacoes/24-modelo-do-banco-do-grupo-de-banco.md)): solicitação e cotação no `public`, ids UUID e o pedido lido de `public.pedido`, iguais no ambiente local e na AWS. Na AWS, falta o grupo de Banco gravar as transportadoras de demonstração; a demonstração completa é no ambiente local. **Decisões em [Pauta de decisões](docs/06-pauta-de-decisoes.md); explicações do código em [`docs/explicacoes/`](docs/explicacoes/).**
 
 ## Integrantes
 
@@ -111,9 +111,9 @@ Token para chamar a API: `docker compose exec logistica-1 python -m comum.ferram
 
 **Sem os falsos (D28).** Os contêineres `usuarios-falso` e `pedidos-falso` fazem o papel dos grupos de Autenticação e de Pedidos e podem ser desligados (`docker compose stop usuarios-falso pedidos-falso`): o portal continua no ar e o botão de pedido de teste some. Para usar o Identity-Service real, defina no `.env` `AUTH_URL=https://identity.matheus-alves.dev` e `AUTH_JWKS_URL=https://identity.matheus-alves.dev/.well-known/jwks.json`. Empresas com escopo `CARRIER` viram transportadoras quando o `empresa_cadastrada` delas chega pelo Kafka. O que ainda depende de outros grupos está nas [issues](https://github.com/ArrozbR/portal-b2b-logistica-transporte/issues).
 
-O contêiner `pedidos-falso` faz o papel do grupo de Pedidos (`docker compose logs -f pedidos-falso`): cria os pedidos de teste do botão do admin (publica `pedido_criado`) e reage aos nossos eventos. Para cancelar um pedido de teste: `docker compose exec logistica-1 python -m comum.ferramentas.cancelar_pedido_falso --pedido-id <id>`.
+O contêiner `pedidos-falso` faz o papel do grupo de Pedidos (`docker compose logs -f pedidos-falso`): cria os pedidos de teste do botão do admin (grava o pedido em `public.pedido`, como o grupo de Pedidos, e publica `pedido_criado`) e reage aos nossos eventos. Para cancelar um pedido de teste: `docker compose exec logistica-1 python -m comum.ferramentas.cancelar_pedido_falso --pedido-id <id>` (o id é um UUID).
 
-Quando uma migração nova é adicionada, o banco de desenvolvimento precisa ser recriado: `docker compose down -v && docker compose up -d --build`.
+O banco segue o modelo do grupo de Banco de Dados: as migrações dos serviços são a cópia da migração 010 deles, e `infra/postgres/public/` cria as tabelas do `public` que usamos, com os dados de demonstração. Depois de mudar o banco, ele precisa ser recriado: `docker compose down -v && docker compose up -d --build`.
 
 Se recriar só alguns serviços (por exemplo, `docker compose up -d --build logistica-1 logistica-2`), reinicie também o portal: `docker compose restart portal`. O Nginx guarda o endereço que cada nome tinha quando ele subiu; os contêineres recriados ganham endereço novo, e o portal passa a responder 502.
 
@@ -152,19 +152,19 @@ O que já funciona e como cada parte foi feita está em [`docs/explicacoes/`](do
 ├── services/
 │   ├── logistica-service/
 │   │   ├── logistica/            # código do serviço
-│   │   ├── migracoes/            # tabelas do schema logistica
+│   │   ├── migracoes/            # cópia da migração 010 do grupo de Banco (schema logistica)
 │   │   └── tests/
 │   └── transportadoras-service/
 │       ├── transportadoras/
 │       ├── migracoes/
 │       └── tests/
 ├── frontend/                     # telas (HTML, CSS, JavaScript e mapa Leaflet)
-├── infra/                        # Postgres, tópicos e portal (Nginx)
+├── infra/                        # Postgres (com o public do grupo de Banco), tópicos e portal (Nginx)
 ├── testes_integracao/            # cenários distribuídos contra o ambiente no ar
 ├── testes_carga/                 # cenários do k6 (leitura e escrita)
 └── docs/
     ├── 01-contexto-e-escopo.md ... 07-relatorio-tecnico.md
-    ├── contratos/                # propostas de contrato com outros grupos
+    ├── contratos/                # propostas de contrato com outros grupos e a 010 do grupo de Banco (bdsd/)
     ├── especificacoes/           # ESP-LOG-001 e ESP-TRP-001 (modelo ERS-LLM do QA)
     └── explicacoes/              # explicação de cada parte implementada
 ```
