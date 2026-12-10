@@ -126,7 +126,7 @@ Depois de mudar o banco, é preciso `docker compose down -v` (apaga os dados) e 
 | Verificação | Resultado |
 |---|---|
 | Testes unitários | 243 passam |
-| Testes de integração | 24 passam (2 novos em 09/12 e 2 em 10/12, seção 9) |
+| Testes de integração | 26 passam (2 novos em 09/12 e 4 em 10/12, seção 9) |
 | Rotas que o QA listou, no ambiente local | Todas 200 |
 | Id que não é UUID na rota | 404, nunca 500 |
 | Telas (entregas, rastreio, solicitações) | Funcionando |
@@ -145,6 +145,8 @@ O grupo de Banco aplicou mais duas mudanças no banco da AWS (L26):
 **O ajuste:** empresa que ainda não está lá não é mais "evento inválido". É um erro passageiro: o consumidor tenta de novo depois de 1 s, 2 s e 4 s, como faz com o banco fora do ar. Só se a empresa não aparecer em 7 segundos o evento vai para a DLT. Dois testes de integração novos conferem os dois casos: a empresa gravada meio segundo depois do evento (a transportadora é criada) e a empresa que nunca aparece (DLT na quarta tentativa).
 
 A 021 vale só na AWS: o ambiente local não tem o RLS. Por isso, toda leitura ou gravação nova no `public` precisa ser combinada antes com o grupo de Banco.
+
+**Ainda em 10/12: a transportadora que já existia.** Quando o UX ligou as telas à nossa API, a conta de transportadora da AWS mostrou "sua empresa não tem transportadora". O `empresa_cadastrada` dessa empresa foi publicado antes da adaptação, e o serviço não lê de novo um evento que já passou. No mesmo dia, o Identity ligou na AWS um evento novo, o `empresa_atualizada` (EV-06): ele traz a empresa inteira e fica num tópico "compactado", que guarda a última mensagem de cada empresa. Quando o evento foi ligado, o Identity publicou uma mensagem para cada empresa que já existia (a "carga inicial"). O transportadoras-service passou a ler esse tópico também, com a mesma regra: escopo `CARRIER` ativo vira transportadora real. A única diferença é o formato dos escopos, que no EV-06 vêm como `{scope, is_active}`, inclusive os desligados. Como o serviço nunca leu esse tópico, ele começa do início e encontra a carga inicial. Dois testes de integração conferem: `CARRIER` ativo cria a transportadora (e o `empresa_cadastrada` da mesma empresa não cria outra), e `CARRIER` desligado não cria nada.
 
 ## Perguntas que o professor pode fazer
 
@@ -171,3 +173,6 @@ Para quem chama, um id que não é UUID é um id que não existe. É o mesmo 404
 
 **Por que tentar de novo, em vez de esperar o Fornecimentos avisar que gravou a empresa?**
 Porque os dois serviços recebem o mesmo evento, e nenhum avisa o outro. Esperar alguns segundos resolve o caso normal (o Fornecimentos grava em menos de um segundo) sem criar um evento novo nem acoplar os dois serviços. Se o Fornecimentos estiver fora do ar por mais tempo, o evento fica na DLT com o motivo escrito (o evento original vai junto, em `originalEvent`). Não temos ferramenta para reprocessar a DLT: seria preciso publicar o evento de novo.
+
+**Por que ler dois eventos de empresa, e não só o novo?**
+O Identity continua publicando os dois. O `empresa_cadastrada` já funcionava e tem teste; o `empresa_atualizada` cobre as empresas que existiam antes e as mudanças de escopo. Ler os dois não cria transportadora repetida: a gravação usa o id da empresa e não faz nada se ela já existe.
