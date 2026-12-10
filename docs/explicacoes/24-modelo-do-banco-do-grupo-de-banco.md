@@ -24,7 +24,7 @@ Em 07/12, o grupo decidiu esperar o grupo de Banco terminar a parte dele antes d
 |---|---|---|
 | Pedido (comprador, fornecedor, produto, valor) | `public.pedido` | Grupo de Pedidos, **antes** de publicar o `pedido_criado` |
 | Produto e o tipo de transporte | `public.produto` | Grupo de Produtos |
-| Empresa (nome, telefone) | `public.empresa` | Identity-Service (Autenticação) |
+| Empresa (nome, telefone) | `public.empresa` | Fornecimentos, ao consumir o `empresa_cadastrada` do Identity-Service (desde 10/12; antes, o próprio Identity) |
 | Endereços de origem e destino | `public.endereco` | Pedidos (destino) e a logística (quando falta um com coordenadas) |
 | Solicitação: status, abertura, prazo | `public.solicitacao_frete` | Logística |
 | Solicitação: peso, distância, escolha | `logistica.solicitacao_frete_detalhe` | Logística |
@@ -126,14 +126,25 @@ Depois de mudar o banco, é preciso `docker compose down -v` (apaga os dados) e 
 | Verificação | Resultado |
 |---|---|
 | Testes unitários | 243 passam |
-| Testes de integração | 22 passam (2 novos) |
+| Testes de integração | 24 passam (2 novos em 09/12 e 2 em 10/12, seção 9) |
 | Rotas que o QA listou, no ambiente local | Todas 200 |
 | Id que não é UUID na rota | 404, nunca 500 |
 | Telas (entregas, rastreio, solicitações) | Funcionando |
 | Deploy na AWS | 09/12, às 22:18 UTC, os dois workflows verdes |
 | Relatório do QA na AWS (09/12, 23:08) | Aprovado: 26 de 26 verificações, inclusive as 16 rotas que davam 500 na véspera |
 
-Para o fluxo completo funcionar na AWS, falta o grupo de Banco gravar lá as transportadoras de demonstração (a nossa issue #7 no repositório deles).
+Para o fluxo completo funcionar na AWS, falta o grupo de Banco gravar lá as transportadoras de demonstração (pedido na issue #7 do nosso repositório e na issue #25 do repositório deles).
+
+## 9. Em 10/12: cada serviço só mexe no que é dele, e a empresa mudou de dono
+
+O grupo de Banco aplicou mais duas mudanças no banco da AWS (L26):
+
+- **RLS por serviço (migração 021).** RLS (*row level security*) é uma regra que o próprio Postgres confere em cada leitura e gravação. Agora, cada usuário de serviço (`svc_logistica`, `svc_transportadoras` etc.) só faz no `public` o que uma tabela de permissões deles diz. Para nós: a logística só muda o `status` da solicitação e da cotação, e só grava endereço de coleta ou de entrega com coordenadas; o transportadoras-service só cria cotação `EMITIDA` e transportadora com o mesmo id da empresa; da empresa, os dois só leem nome e telefone. Conferimos cada consulta do código com essa tabela: tudo bate, sem mudança. A tabela foi feita a partir do que respondemos na issue #25 deles.
+- **A empresa passou a ser gravada pelo Fornecimentos.** O Identity-Service decidiu não gravar fora do banco dele (issue #27 do BDSD). Quem grava `public.empresa` agora é o fornecimentos-service, quando recebe o `empresa_cadastrada`. Só que o transportadoras-service recebe o mesmo evento, ao mesmo tempo, e precisa da empresa já gravada para criar a transportadora. Se o nosso chegasse primeiro, o evento ia direto para a DLT, e a transportadora nunca era criada.
+
+**O ajuste:** empresa que ainda não está lá não é mais "evento inválido". É um erro passageiro: o consumidor tenta de novo depois de 1 s, 2 s e 4 s, como faz com o banco fora do ar. Só se a empresa não aparecer em 7 segundos o evento vai para a DLT. Dois testes de integração novos conferem os dois casos: a empresa gravada meio segundo depois do evento (a transportadora é criada) e a empresa que nunca aparece (DLT na quarta tentativa).
+
+A 021 vale só na AWS: o ambiente local não tem o RLS. Por isso, toda leitura ou gravação nova no `public` precisa ser combinada antes com o grupo de Banco.
 
 ## Perguntas que o professor pode fazer
 
@@ -154,3 +165,9 @@ O evento vai para a DLT, com o motivo "o pedido não existe em `public.pedido`".
 
 **Por que um id inválido responde 404, e não 400?**
 Para quem chama, um id que não é UUID é um id que não existe. É o mesmo 404 de um id bem formado que não existe, e não revela nada sobre o formato interno.
+
+**O que é o RLS da 021 e o que ele mudou para vocês?**
+É uma regra do Postgres que diz, para cada usuário do banco, que linhas e colunas ele pode ler e gravar. O grupo de Banco usou isso para garantir que cada tabela do `public` tem um dono e que os outros só leem. Para nós não mudou nada no código, porque a regra deles foi escrita a partir do que o nosso código já fazia. Mas agora o banco impede, por exemplo, que a logística mude o preço de uma cotação: só o `status`.
+
+**Por que tentar de novo, em vez de esperar o Fornecimentos avisar que gravou a empresa?**
+Porque os dois serviços recebem o mesmo evento, e nenhum avisa o outro. Esperar alguns segundos resolve o caso normal (o Fornecimentos grava em menos de um segundo) sem criar um evento novo nem acoplar os dois serviços. Se o Fornecimentos estiver fora do ar por mais tempo, o evento fica na DLT com o motivo escrito (o evento original vai junto, em `originalEvent`). Não temos ferramenta para reprocessar a DLT: seria preciso publicar o evento de novo.
