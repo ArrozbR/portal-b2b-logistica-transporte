@@ -47,6 +47,7 @@ consumidor = ConsumidorIdempotente(
         "pedido_atualizado": transportadoras.cancelar_viagem,
         "relogio_ajustado": transportadoras.sincronizar_relogio,
         "empresa_cadastrada": transportadoras.registrar_empresa,
+        "empresa_atualizada": transportadoras.registrar_empresa,  # EV-06: estado completo, com carga inicial
     },
 )
 

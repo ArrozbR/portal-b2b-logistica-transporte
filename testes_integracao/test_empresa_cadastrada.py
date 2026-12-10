@@ -34,6 +34,20 @@ def evento_da_autenticacao(tenant_id: str, nome: str, escopos: list[str]) -> dic
     return envelope | {k: v for k, v in payload.items() if k not in envelope}   # cópia na raiz
 
 
+def evento_empresa_atualizada(tenant_id: str, nome: str, escopos: list[tuple[str, bool]]) -> dict:
+    """EV-06 no formato do Identity-Service (Alinhamento-Ecossistema-B2B.md §3.17): estado completo da empresa."""
+    payload = {"schemaVersion": 1, "tenantId": tenant_id, "groupId": str(uuid.uuid4()), "cnpj": "77888999000103",
+               "legalName": nome, "branchType": "HQ", "geoLat": -16.68, "geoLng": -49.25, "status": "ACTIVE",
+               "scopes": [{"scope": s, "is_active": ativo, "isActive": ativo} for s, ativo in escopos],
+               "updatedAt": "2026-12-10T12:00:00.123456+00:00", "occurredAt": "2026-12-10T12:00:00.2000000+00:00"}
+    envelope = {"eventId": str(uuid.uuid4()), "eventType": "empresa_atualizada", "eventVersion": "1.0",
+                "timestamp": "2026-12-10T12:00:00.0000000+00:00", "source": "identity-service",
+                "correlationId": str(uuid.uuid4()), "aggregateId": tenant_id, "payload": payload}
+    return envelope | {"schema_version": 1, "event_id": envelope["eventId"], "tenant_id": tenant_id,
+                       "group_id": payload["groupId"], "legal_name": nome, "branch_type": "HQ",
+                       "updated_at": payload["updatedAt"], "occurred_at": payload["occurredAt"]}
+
+
 def transportadora(tenant_id: str) -> dict | None:
     linhas = consultar(f"SELECT t.nome, t.simulada, r.km_por_dia FROM {TRANSPORTADORAS} t "
                        "JOIN transportadoras.regra_cotacao r ON r.transportadora_id = t.id WHERE t.empresa_id = %s",
@@ -88,4 +102,31 @@ def test_empresa_que_nunca_chega_ao_public_vai_para_a_dlt_depois_das_tentativas(
     erro = na_dlt[0]["payload"]
     assert f"A empresa {tenant_id} ainda não está em public.empresa" in erro["error"]
     assert erro["failedAtAttempt"] == 4
+    assert transportadora(tenant_id) is None
+
+
+def test_empresa_atualizada_com_carrier_ativo_vira_transportadora_real():
+    """EV-06 (inclusive a carga inicial das empresas que já existiam): a empresa CARRIER vira transportadora."""
+    tenant_id = str(uuid.uuid4())
+    gravar_empresa(tenant_id, "Transportes EV06 Ltda")
+    asyncio.run(_publicar("empresa_atualizada", evento_empresa_atualizada(
+        tenant_id, "Transportes EV06 Ltda", [("CARRIER", True), ("TENANT_ADMIN", True)])))
+    criada = esperar(lambda: transportadora(tenant_id), mensagem="transportadora não foi criada pelo EV-06")
+    assert criada["nome"] == "Transportes EV06 Ltda" and criada["simulada"] is False and criada["km_por_dia"] == 600
+
+    # O EV-01 da mesma empresa (o Identity publica os dois juntos) não cria outra.
+    evento = evento_da_autenticacao(tenant_id, "Transportes EV06 Ltda", ["CARRIER"])
+    asyncio.run(_publicar("empresa_cadastrada", evento))
+    esperar(lambda: consultar("SELECT 1 FROM transportadoras.processed_events WHERE event_id = %s",
+                              (evento["eventId"],)), mensagem="EV-01 não foi processado")
+    assert len(consultar(f"SELECT 1 FROM {TRANSPORTADORAS} t WHERE t.empresa_id = %s", (tenant_id,))) == 1
+
+
+def test_empresa_atualizada_com_carrier_inativo_nao_vira_transportadora():
+    tenant_id = str(uuid.uuid4())
+    gravar_empresa(tenant_id, "Ex-Transportadora EV06")
+    evento = evento_empresa_atualizada(tenant_id, "Ex-Transportadora EV06", [("CARRIER", False), ("BUYER", True)])
+    asyncio.run(_publicar("empresa_atualizada", evento))
+    esperar(lambda: consultar("SELECT 1 FROM transportadoras.processed_events WHERE event_id = %s",
+                              (evento["eventId"],)), mensagem="evento não foi processado")
     assert transportadora(tenant_id) is None

@@ -31,4 +31,12 @@ for topico in "${TOPICOS[@]}"; do
             || { echo "falhou: $topico"; exit 1; }
     fi
 done
+
+# empresa_atualizada (EV-06 do Identity-Service): compactado por chave, como no kit (issue #15 do kit).
+if rpk topic describe empresa_atualizada -X brokers="$BROKERS" >/dev/null 2>&1; then
+    echo "já existe: empresa_atualizada"
+else
+    rpk topic create empresa_atualizada -p 3 -r 1 -c cleanup.policy=compact -X brokers="$BROKERS" \
+        || { echo "falhou: empresa_atualizada"; exit 1; }
+fi
 echo "Tópicos prontos."
