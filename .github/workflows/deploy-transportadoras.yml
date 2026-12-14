@@ -109,6 +109,7 @@ jobs:
         env:
           IMAGE_TAG: ${{ steps.build-image.outputs.image_tag }}
         run: |
+          DEPLOYED_COUNT=0
           deploy_node() {
             local NODE_LABEL="$1"
             local INSTANCE_ID
@@ -126,6 +127,8 @@ jobs:
               echo "==> [${NODE_LABEL}] Instancia parada/ausente no ambiente '${ENVIRONMENT}'; pulando."
               return 0
             fi
+
+            DEPLOYED_COUNT=$((DEPLOYED_COUNT + 1))
 
             echo "=================================================================="
             echo "==> [${NODE_LABEL}] Iniciando deploy de ${SERVICE_NAME}:${IMAGE_TAG} em ${INSTANCE_ID}..."
@@ -189,4 +192,10 @@ jobs:
           deploy_node "app1"
           deploy_node "app2"
 
-          echo "==> Rolling update de ${SERVICE_NAME}:${IMAGE_TAG} concluído com sucesso!"
+          # Com o ambiente desligado (00:00 às 10:00), nenhum nó é atualizado: falha em vez de ficar verde sem deploy
+          if [[ "${DEPLOYED_COUNT}" -eq 0 ]]; then
+            echo "ERRO: Nenhuma instancia app1/app2 estava em execucao no ambiente '${ENVIRONMENT}'. Execute o deploy durante a janela ativa ou ligue o ambiente antes."
+            exit 1
+          fi
+
+          echo "==> Rolling update de ${SERVICE_NAME}:${IMAGE_TAG} concluído com sucesso (${DEPLOYED_COUNT} nó(s) atualizados)!"
