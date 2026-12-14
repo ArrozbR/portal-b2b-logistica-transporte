@@ -148,6 +148,14 @@ A 021 vale só na AWS: o ambiente local não tem o RLS. Por isso, toda leitura o
 
 **Ainda em 10/12: a transportadora que já existia.** Quando o UX ligou as telas à nossa API, a conta de transportadora da AWS mostrou "sua empresa não tem transportadora". O `empresa_cadastrada` dessa empresa foi publicado antes da adaptação, e o serviço não lê de novo um evento que já passou. No mesmo dia, o Identity ligou na AWS um evento novo, o `empresa_atualizada` (EV-06): ele traz a empresa inteira e fica num tópico "compactado", que guarda a última mensagem de cada empresa. Quando o evento foi ligado, o Identity publicou uma mensagem para cada empresa que já existia (a "carga inicial"). O transportadoras-service passou a ler esse tópico também, com a mesma regra: escopo `CARRIER` ativo vira transportadora real. A única diferença é o formato dos escopos, que no EV-06 vêm como `{scope, is_active}`, inclusive os desligados. Como o serviço nunca leu esse tópico, ele começa do início e encontra a carga inicial. Dois testes de integração conferem: `CARRIER` ativo cria a transportadora (e o `empresa_cadastrada` da mesma empresa não cria outra), e `CARRIER` desligado não cria nada.
 
+## 10. Em 14/12: entregas por produto e o endereço oficial da AWS
+
+**Entregas por produto.** O grupo de Fornecimento e Produtos quer mostrar, no módulo deles, as cargas de cada produto (issue #9 do nosso repositório). A lista de entregas (`GET /api/v1/logistica/entregas`) ganhou um filtro opcional, `?produto_id=`, e cada entrega passou a trazer o campo `produto_id` (antes vinha só o nome). O detalhe da entrega também traz o campo. Não precisou de tabela nem de permissão nova: o produto já vinha de `public.pedido`, numa leitura que a matriz da 021 libera. O filtro se soma aos outros (status e recusadas) e respeita a visibilidade de sempre: o fornecedor só vê as entregas dos pedidos dele. Um `produto_id` que não é UUID devolve a lista vazia, como o filtro `pedido_id` das solicitações. O teste de integração do fluxo completo confere o filtro (ESP-LOG-001 1.16).
+
+**O endereço antigo da AWS deixou de funcionar.** Em 11/12, a Infraestrutura passou a aceitar só o domínio oficial (`https://portal-b2b.printf-pedro.com.br`). O endereço cru do balanceador (`portal-b2b-integracao-alb-...elb.amazonaws.com`) agora responde 403 para tudo. Não é defeito nosso, mas quem for demonstrar precisa usar o domínio oficial. O QA caiu nisso em 11/12 e, em 13/12, retestou pelo domínio certo: 48 de 48 verificações, com transportadora real, frota, cotação, entrega em trânsito e o rastreio.
+
+**Deploy com a AWS desligada.** O ambiente desliga das 00:00 às 10:00. Antes, um push nesse horário deixava o workflow verde sem ter atualizado nenhuma máquina. Agora o workflow conta as máquinas atualizadas e falha se não atualizou nenhuma, como no modelo novo do kit.
+
 ## Perguntas que o professor pode fazer
 
 **Por que não pediram para o grupo de Banco usar o DDL de vocês?**
@@ -173,6 +181,12 @@ Para quem chama, um id que não é UUID é um id que não existe. É o mesmo 404
 
 **Por que tentar de novo, em vez de esperar o Fornecimentos avisar que gravou a empresa?**
 Porque os dois serviços recebem o mesmo evento, e nenhum avisa o outro. Esperar alguns segundos resolve o caso normal (o Fornecimentos grava em menos de um segundo) sem criar um evento novo nem acoplar os dois serviços. Se o Fornecimentos estiver fora do ar por mais tempo, o evento fica na DLT com o motivo escrito (o evento original vai junto, em `originalEvent`). Não temos ferramenta para reprocessar a DLT: seria preciso publicar o evento de novo.
+
+**Por que o filtro por produto não devolve erro quando o id é inválido?**
+Porque é um filtro, não um endereço de recurso. "Entregas do produto abc" é uma pergunta válida, cuja resposta é "nenhuma". É o mesmo comportamento do filtro `pedido_id` da lista de solicitações.
+
+**Por que o administrador da empresa (`TENANT_ADMIN`) não vê as entregas?**
+O módulo decide o que mostrar pelo papel da empresa no pedido: o comprador vê as compras e o fornecedor vê as vendas. O `TENANT_ADMIN` administra a empresa (usuários, cadastro) e não diz se ela está comprando ou vendendo. Quem quiser ver as entregas troca o contexto para `BUYER` ou `SUPPLIER`, e o resultado é o mesmo da tela de cada um (D25).
 
 **Por que ler dois eventos de empresa, e não só o novo?**
 O Identity continua publicando os dois. O `empresa_cadastrada` já funcionava e tem teste; o `empresa_atualizada` cobre as empresas que existiam antes e as mudanças de escopo. Ler os dois não cria transportadora repetida: a gravação usa o id da empresa e não faz nada se ela já existe.

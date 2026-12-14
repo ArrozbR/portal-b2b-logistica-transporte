@@ -5,7 +5,7 @@
 | Campo | Valor |
 |---|---|
 | Identificador | ESP-LOG-001 |
-| Versão | 1.15 |
+| Versão | 1.16 |
 | Status | Em revisão (aguarda o gate G1 do grupo de Teste e Qualidade) |
 | Serviço / Bounded context | `logistica-service`: solicitação de frete, escolha do frete, entrega e rastreio. Grupo 5 (Logística e Transporte) do Portal B2B Distribuído |
 | Autores (PO / Dev / QA) | Grupo 5 — Logística e Transporte (PO e Dev). Revisão de QA: grupo de Teste e Qualidade |
@@ -557,7 +557,7 @@ No replay (RN-15), o corpo tem os mesmos campos e valores (a ordem das chaves po
 
 #### API-08 — Listar entregas
 
-Parâmetros: `status` (opcional, um dos 6 status da entrega), `incluir_recusadas` (booleano, padrão `false`), `page`, `size`. Só as visíveis para o usuário (pela solicitação), ordenadas pela criação, da mais nova para a mais antiga (RN-29).
+Parâmetros: `status` (opcional, um dos 6 status da entrega), `incluir_recusadas` (booleano, padrão `false`), `produto_id` (opcional, 1 a 64 caracteres; igualdade exata com o produto do pedido), `page`, `size`. Os filtros se somam (E). Só as visíveis para o usuário (pela solicitação), ordenadas pela criação, da mais nova para a mais antiga (RN-29).
 
 ```json
 {
@@ -577,6 +577,7 @@ Parâmetros: `status` (opcional, um dos 6 status da entrega), `incluir_recusadas
       "atraso_horas": null,
       "com_ocorrencia": false,
       "veiculo_placa": "PAS6J78",
+      "produto_id": "prod-soja",
       "produto_nome": "Soja em grão",
       "peso_kg": 24000.0,
       "tipo_carga": "GRANEL",
@@ -623,6 +624,7 @@ Parâmetros: `status` (opcional, um dos 6 status da entrega), `incluir_recusadas
   "atualizado_em": "2026-11-10T12:05:00.420Z",
   "preco_frete": 7113.3,
   "prazo_dias": 5,
+  "produto_id": "prod-soja",
   "produto_nome": "Soja em grão",
   "peso_kg": 24000.0,
   "tipo_carga": "GRANEL",
@@ -1539,6 +1541,10 @@ Cenário: Lista de entregas
   Então items é [] e total é 0
   Quando U-COMP consulta com status=ENTREGUE
   Então items é []
+  Quando U-COMP ou U-FORN consulta com produto_id igual ao produto_id de E-1
+  Então a resposta é 200 com o mesmo item e total 1
+  Quando U-COMP consulta com produto_id de outro produto, ou com produto_id "abc"
+  Então items é [] e total é 0
   Quando U-COMP consulta com size=101 ou status=PERDIDA
   Então a resposta é 422 com codigo "DADOS_INVALIDOS"
 
@@ -1948,7 +1954,7 @@ Cenário: Nenhuma transportadora com frota, abre a rodada seguinte
 | RN-26 | Comparação (API-07): `preco_t_km` (glossário); selos calculados só entre cotações `VALIDA`, e empates ganham o selo juntos: `MAIS_BARATA` (menor preço), `MAIS_RAPIDA` (menor prazo), `MAIS_PONTUAL` (maior pontualidade, só se alguma tiver histórico), `RECOMENDADA_PELA_REGRA` (a que a regra automática escolheria, uma só); cotação não válida tem `selos` `[]`. `desempenho`: `entregas` (0 sem histórico), `pct_no_prazo` (4 casas ou `null`), `atraso_medio_horas` (`atraso_total_horas ÷ entregas`, 1 casa, ou `null`). `escolhida`: id = `cotacao_escolhida_id`. `podeEscolher`: status `COTADA` **e** `agora ≤ prazo_decisao_em` **e** perfil comprador ou admin. | CA-38 a CA-40. |
 | RN-27 | Relógio: `agora = base_virtual + (hora real − base_real) × fator`. O ajuste calcula a hora do módulo atual, soma `avancarHoras` e grava como nova `base_virtual`, com `base_real` = hora real, o novo `fator` e `versao` + 1. Nunca volta para trás. Dois ajustes simultâneos são serializados por trava no banco. | Fator 1 → 3600 às 12:10: `baseVirtual` 12:10, e 1 s real depois o módulo marca 13:10. |
 | RN-28 | Paginação: `page` ≥ 1 (padrão 1), `size` de 1 a 100 (padrão 10); fora disso → 422. Solicitações por `aberta_em` decrescente; entregas por criação decrescente. `total` conta os itens visíveis com os filtros aplicados. | `size=101` → 422. |
-| RN-29 | A API-08 omite entregas `RECUSADA`, a menos que `incluir_recusadas=true`; com `status` informado, vale só o filtro de status. A API-11 devolve a entrega da maior `rodada` do pedido que tenha entrega e, nela, a de maior `tentativa`, de qualquer status. | CA-51. |
+| RN-29 | A API-08 omite entregas `RECUSADA`, a menos que `incluir_recusadas=true`; com `status` informado, vale só o filtro de status. O `produto_id` se soma aos dois; como todo produto é UUID (L25), um valor que não é UUID devolve a lista vazia, sem erro. A API-11 devolve a entrega da maior `rodada` do pedido que tenha entrega e, nela, a de maior `tentativa`, de qualquer status. | CA-51. |
 | RN-30 | Consumo: o `eventId` é gravado em `processed_events` na mesma transação do efeito; um `eventId` já gravado é ignorado. JSON ilegível, envelope incompleto (inclusive `eventId` que não seja texto de 1 a 64 caracteres e `correlationId` presente que não seja texto de até 128), payload fora do contrato, id que não é UUID (`pedidoId`, `solicitacaoFreteId`, `cotacaoId`, `entregaId`; §5.2) ou referência inexistente (`EventoInvalido`) → DLT direto (`failedAtAttempt` 1). Outra falha → novas tentativas depois de 1 s, 2 s e 4 s; depois → DLT (`failedAtAttempt` 4). Mensagem com `eventId` que foi para a DLT por payload inválido fica marcada: uma cópia dela é ignorada. O offset só avança depois de processar ou de gravar na DLT; se o banco estiver fora, o consumidor espera e não perde a mensagem. | CA-61, CA-62. |
 | RN-31 | Requisição com erro (qualquer 4xx) não altera estado, não grava evento e não memoriza a `Idempotency-Key`. | CA-33. |
 | RN-32 | Notificações: gravadas na mesma transação da mudança, com `criada_em` = hora do módulo dessa mudança e `lida` false. Destinatário = (empresa, perfil): `comprador_id` com perfil comprador e `fornecedor_id` com perfil fornecedor. Transportadora e admin não recebem. Tipos, `titulo` (literal) e quem recebe: `COTACOES_DISPONIVEIS` "Cotações de frete disponíveis" (primeira cotação válida muda a solicitação para `COTADA`, RN-09) → comprador. `SEM_COTACAO` "Nenhuma transportadora cotou ainda" (RN-10) → os dois. `FRETE_ESCOLHIDO` "Frete escolhido" (RN-17 e RN-18) → fornecedor; também o comprador quando não foi ele quem escolheu (rotina de prazos ou admin). `FRETE_INDISPONIVEL` "Frete indisponível" (RN-11, RN-24) → os dois. `TRANSPORTADORA_TROCADA` "Transportadora trocada" (RN-23) → os dois. `MOTORISTA_ESCALADO` "Motorista escalado" (`VIAGEM_ALOCADA`) → os dois. `COLETA_REALIZADA` "Carga coletada" → os dois. `PREVISAO_ATUALIZADA` "Previsão de chegada alterada" → comprador. `ENTREGA_REALIZADA` "Entrega realizada" → os dois. `OCORRENCIA` "Ocorrência na entrega" (API-15) → a outra parte (quem reportou não recebe). Cancelamento (RN-20), rastreio `POSICAO`, `PARADA` e `OCORRENCIA`, e ajuste do relógio não geram notificação. Uma mudança que não acontece (mensagem ignorada, gravação condicional que perde) não gera notificação. A API-18 marca uma notificação e a API-19, todas as não lidas do destinatário. | CA-74 a CA-77, CA-89. |
@@ -2193,6 +2199,7 @@ Q-03, Q-04, Q-05 e Q-11 têm decisão tomada e implementada; o que falta é a co
 
 | Versão | Data | Autor | Mudança |
 |---|---|---|---|
+| 1.16 | 2026-12-14 | Grupo 5 | API-08: filtro opcional `produto_id` e o campo `produto_id` em cada entrega; API-09 (e API-11) também passam a trazer o `produto_id` (pedido do grupo de Fornecimento e Produtos, issue #9 do nosso repositório). RN-29 e CA-54 ajustados. Nenhum campo saiu e nenhum código de erro mudou. |
 | 1.15 | 2026-12-10 | Grupo 5 | RN-08: "solicitação aberta" escrita por extenso (`ABERTA`, `COTADA` ou `SEM_COTACAO`), com o efeito na cotação digitada (pergunta do UX na issue #20 deles). Migração 021 do grupo de Banco (RLS por serviço no `public`, no RDS desde 10/12) conferida com o código: nenhuma mudança de comportamento. |
 | 1.14 | 2026-12-09 | Grupo 5 | Banco do grupo de Banco de Dados (BDSD, migração 010; L25, ADR-032). Na AWS, toda rota que usava a solicitação ou a cotação respondia 500, porque as tabelas mudaram (validação do QA de 09/12). §5 e §5.2 (nova): solicitação e cotação no `public`, detalhes no schema `logistica`, ids UUID. §6.1: comprador, fornecedor, produto, valor e tipo de carga vêm de `public.pedido` e `public.produto`; nome e telefone da transportadora, de `public.empresa`; rodada, coleta, posição, progresso, `com_ocorrencia`, `no_prazo`, `atraso_horas` e desempenho são calculados; `observacoes` até 255 caracteres. §6.2: a cotação nasce `EMITIDA` no `transportadoras-service`. RN-01: `pedidoId` UUID e pedido em `public.pedido` (CA-94, CA-95). RN-07 e RN-08: a cotação precisa estar em `public.cotacao_frete`; uma segunda da mesma transportadora fica `EMITIDA` (CA-10, CA-11). RN-19 e §10: id que não é UUID responde 404 (CA-96). RN-21, RN-22, RN-25, RN-30, RN-35, §8.0 (apelidos dos ids e dados que o QA grava antes dos eventos), §13 (Q-15) e §13.1. Os campos e os códigos de erro da API não mudaram. |
 | 1.13 | 2026-12-07 | Grupo 5 | Teste com o token real do Identity-Service: tolerância de relógio de 60 s em `iat` e `exp` (`JWT_TOLERANCIA_SEGUNDOS`; §6, §7.1 caso 4, §10, CA-20, RN-39). Sem ela, o token usado logo depois do login era recusado (o relógio do Docker estava 4 s atrás do Identity). |

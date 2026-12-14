@@ -53,7 +53,7 @@ StatusEntrega = Literal["AGUARDANDO_ALOCACAO", "AGUARDANDO_COLETA", "EM_TRANSITO
 CAMPOS_ENTREGA_RESUMO = """
     e.id, e.pedido_id, e.tentativa, e.status, e.transportadora_id, e.transportadora_nome, e.progresso,
     e.previsao_chegada, e.prazo_prometido, e.entregue_em, e.no_prazo, e.atraso_horas, e.com_ocorrencia,
-    e.veiculo_placa, s.produto_nome, s.peso_kg, s.tipo_carga, s.origem_cidade, s.origem_uf,
+    e.veiculo_placa, s.produto_id, s.produto_nome, s.peso_kg, s.tipo_carga, s.origem_cidade, s.origem_uf,
     s.destino_cidade, s.destino_uf, e.atualizado_em
 """
 
@@ -64,7 +64,7 @@ CAMPOS_ENTREGA_DETALHE = """
     e.previsao_chegada, e.prazo_prometido, e.progresso, e.posicao_lat, e.posicao_lon, e.posicao_em,
     e.com_ocorrencia, e.entregue_em, e.no_prazo, e.atraso_horas, e.rota, e.atualizado_em,
     c.valor_frete AS preco_frete, c.prazo_entrega_dias AS prazo_dias,
-    s.produto_nome, s.peso_kg, s.tipo_carga, s.valor_carga, s.comprador_id, s.fornecedor_id,
+    s.produto_id, s.produto_nome, s.peso_kg, s.tipo_carga, s.valor_carga, s.comprador_id, s.fornecedor_id,
     s.origem_cidade, s.origem_uf, s.origem_lat, s.origem_lon,
     s.destino_cidade, s.destino_uf, s.destino_lat, s.destino_lon, s.distancia_km
 """
@@ -312,6 +312,7 @@ def criar_rotas(db: BancoDeDados, logistica: Logistica) -> APIRouter:
     async def listar_entregas(
         status: StatusEntrega | None = Query(None, description="Filtra por status"),
         incluir_recusadas: bool = Query(False, description="Inclui tentativas recusadas pela transportadora"),
+        produto_id: str | None = Query(None, min_length=1, max_length=64, description="Filtra pelo produto"),
         pagina: Pagina = Depends(paginacao),
         usuario: Usuario = Depends(leitores),
     ):
@@ -321,6 +322,12 @@ def criar_rotas(db: BancoDeDados, logistica: Logistica) -> APIRouter:
             parametros.append(status)
         elif not incluir_recusadas:
             condicao += " AND e.status <> 'RECUSADA'"
+        if produto_id:
+            if eh_uuid(produto_id):
+                condicao += " AND s.produto_id = %s"
+                parametros.append(produto_id)
+            else:
+                condicao += " AND FALSE"  # todo produto é UUID (L25)
         async with db.transacao() as conn:
             total = (await buscar_um(conn, f"""
                 SELECT count(*) AS n FROM {ENTREGAS} e

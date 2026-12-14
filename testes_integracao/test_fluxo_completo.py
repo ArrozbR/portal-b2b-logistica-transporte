@@ -41,6 +41,16 @@ def test_do_pedido_a_entrega(api, entrar, relogio):
     assert frete[0]["payload"]["criterio"] == "ESCOLHA_COMPRADOR"
     assert frete[0]["correlationId"] == envelope["correlationId"]  # o mesmo do começo ao fim
 
+    # Lista de entregas pelo produto (issue #9: o grupo de Fornecimento puxa as cargas por produto)
+    produto_id = envelope["payload"]["produtoId"]
+    do_produto = api.get("/api/v1/logistica/entregas", headers=fornecedor,
+                         params={"produto_id": produto_id, "size": 100}).json()["items"]
+    assert entrega_id in {e["id"] for e in do_produto}
+    assert {e["produto_id"] for e in do_produto} == {produto_id}
+    for outro in (str(uuid.uuid4()), "abc"):  # outro produto, ou id que não é UUID: lista vazia
+        vazia = api.get("/api/v1/logistica/entregas", headers=fornecedor, params={"produto_id": outro}).json()
+        assert vazia["items"] == [] and vazia["total"] == 0
+
     # 3. Viagem até a entrega, com o relógio acelerado
     esperar(lambda: consultar("SELECT status FROM logistica.entrega WHERE id = %s",
                               (entrega_id,))[0]["status"] == "AGUARDANDO_COLETA", segundos=20)
