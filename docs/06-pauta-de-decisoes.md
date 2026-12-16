@@ -13,7 +13,7 @@ Situações:
 | ID | Tema | Decisão | Situação |
 |---|---|---|---|
 | D1 | Quantos serviços | Manter os 2 do kit | Aceita |
-| D2 | Origem, destino, carga, peso, produto e valor | `pedido_criado` traz tudo; plano B com cópias locais | Aceita, depende do grupo de Pedidos |
+| D2 | Origem, destino, carga, peso, produto e valor | `pedido_criado` traz tudo; plano B com cópias locais | Aceita; o grupo de Pedidos aceitou (ESP-PED-001 v2.1), e desde 09/12/2026 a carga é lida de `public.pedido` (ADR-032) |
 | D3 | Quem cota | Cotações simuladas e digitadas pela transportadora | Aceita |
 | D4 | Prazos da cotação | Rodada automática de 10 s; decisão em até 12 h; mínimo 1 cotação | Aceita |
 | D5 | Quem escolhe o frete | O comprador, em até 12 h, ou o botão "automático"; depois disso, a regra do kit | Aceita, depende do professor (P2) |
@@ -23,7 +23,7 @@ Situações:
 | D9 | Rota no mapa | Pelas estradas: trechos do OSRM entre cidades vizinhas, gravados no repositório; linha reta só sem caminho | Mudou em 23/11/2026, a pedido do professor (antes: linha reta) |
 | D10 | Atualização da tela | Posição muda a cada 30 min do módulo (entre 2 s e 30 s reais); a tela consulta a cada 5 s, ou 2 s acelerado | Ajustada em 23/11/2026 (antes: 30 s reais fixos) |
 | D11 | Quem faz as telas | Nós, seguindo o mockup do UX | Aceita |
-| D12 | Fim e falha da entrega | Tópicos novos `rastreio_atualizado`, `entrega_concluida` e `frete_indisponivel` | Aceita, depende da Infra (P3) |
+| D12 | Fim e falha da entrega | Tópicos novos `rastreio_atualizado`, `entrega_concluida` e `frete_indisponivel` | Aceita; a Infra aprovou os tópicos em 30/11/2026 |
 | D13 | Banco e Kafka consistentes | Outbox transacional | Aceita |
 | D14 | Tarefas com hora marcada em 2 cópias | `FOR UPDATE SKIP LOCKED` | Aceita |
 | D15 | Coordenadas | Tabela fixa com ~30 cidades | Aceita |

@@ -1,8 +1,14 @@
 # 07. Relatório técnico
 
 **Grupo 5, Logística e Transporte** · Portal B2B Distribuído · Sistemas Distribuídos (2026)
+
+**Integrantes:** Pedro Blamires, Gabriel Borges, Gabriel Rodrigues, Heitor Deodato, Jefferson Felex e Adriano Faleiro Gregório
+
 **Serviços:** `logistica-service` (8108) e `transportadoras-service` (8109)
-**Versão:** 1.0 (10/11/2026), ao fim da etapa 5 do [plano](05-plano-de-trabalho.md)
+
+**Repositório:** <https://github.com/ArrozbR/portal-b2b-logistica-transporte>
+
+**Versão:** 3.0 (15/12/2026), entrega final. A primeira versão é de 10/11/2026, ao fim da etapa 5 do [plano](05-plano-de-trabalho.md); as mudanças de cada versão estão no histórico, no fim.
 
 ## Como ler este relatório
 
@@ -12,10 +18,12 @@ Este relatório registra **o que foi construído, como foi verificado e por que 
 |---|---|
 | [02. Arquitetura](02-arquitetura-proposta.md) | Diagramas, estados, modelo de dados e API completos |
 | [03. Eventos e integrações](03-eventos-e-integracoes.md) | Payload de cada evento e o que pedimos a cada grupo |
-| [06. Pauta de decisões](06-pauta-de-decisoes.md) | As decisões D1 a D25 como foram discutidas |
+| [04. Análise do kit](04-analise-do-kit.md) | Problemas do kit e divergências com outros grupos, e como cada uma foi resolvida (K1 a K11, L1 a L26) |
+| [06. Pauta de decisões](06-pauta-de-decisoes.md) | As decisões D1 a D28 como foram discutidas |
+| [ESP-LOG-001](especificacoes/ESP-LOG-001_Logistica.md) e [ESP-TRP-001](especificacoes/ESP-TRP-001_Transportadoras.md) | Os requisitos: especificação de cada serviço no modelo ERS-LLM do grupo de Teste e Qualidade (rotas, erros, eventos, regras e critérios de aceitação) |
 | [`explicacoes/`](explicacoes/) | Cada etapa explicada sem jargão, com as perguntas prováveis do professor |
 
-As decisões aparecem aqui como ADRs (seção 12): contexto, decisão, alternativas consideradas, consequências e situação.
+As decisões aparecem aqui como ADRs (seção 12): contexto, decisão, alternativas consideradas, consequências e situação. Para reproduzir o trabalho numa máquina com Docker, sem depender da AWS nem dos outros grupos, veja a seção 10.1.
 
 ## 1. Introdução
 
@@ -35,7 +43,17 @@ Construir o módulo de logística do portal: a partir de um pedido criado, cotar
 
 ### 1.3 Fora do escopo
 
-GPS real, integração com transportadoras ou agregadores reais, documentos fiscais com validade, pagamento do frete, e-mail e SMS, rota por estrada ([01. Contexto](01-contexto-e-escopo.md), seção 4.2).
+GPS real, integração com transportadoras ou agregadores reais, documentos fiscais com validade, pagamento do frete, e-mail e SMS ([01. Contexto](01-contexto-e-escopo.md), seção 4.2).
+
+### 1.4 Como o trabalho foi feito
+
+O código, os testes e a documentação foram gerados por IA, com conhecimento e aceite do professor (D16; pergunta P5 da pauta). A ferramenta foi o Claude Code, da Anthropic, com o modelo **Claude Opus 5.5**, conforme os registros das sessões de trabalho. As instruções dadas à ferramenta estão no arquivo `CLAUDE.md`, na raiz do repositório.
+
+O papel do grupo foi decidir, conferir e entender:
+
+- **Decidir.** As regras de negócio que fogem do kit (escolha pelo comprador, prazo de 12 h, relógio do módulo, nova rodada no frete indisponível) foram discutidas e registradas na [pauta](06-pauta-de-decisoes.md) (D1 a D28) antes de virar código, e as respostas aos outros grupos foram combinadas nas issues de cada repositório.
+- **Conferir.** Nenhuma mudança entrou sem passar nos testes unitários e de integração (seção 11). O grupo de Teste e Qualidade testou o trabalho de forma independente, no ambiente local e na AWS (seções 11.5 e 11.6).
+- **Entender.** Cada parte vem com um arquivo em [`explicacoes/`](explicacoes/) (D24): o que ela faz, em linguagem simples, por que foi feita assim e as perguntas que o professor pode fazer, com as respostas.
 
 ## 2. Contexto
 
@@ -179,16 +197,33 @@ Garantias: envelope do kit; `correlationId` do pedido repassado do começo ao fi
 
 **Desenvolvimento:** `docker compose up -d --build` sobe Postgres, Redpanda, Console, as duas cópias de cada serviço, o portal (Nginx), o "Pedidos falso" e o "Usuários falso". Portas escolhidas para não conflitar com o kit. Scripts, migrações e telas vão **dentro das imagens**, porque montar pastas não funciona quando o repositório está num drive virtual (ADR-024).
 
-**Integração na AWS (desde 27/11/2026):** a Infra publicou um ambiente na AWS (`docs/GUIA-DEPLOY-GRUPOS.md` do kit, commit `4720748`). Cada `git push` na `main` faz o build da imagem pelo GitHub Actions, envia ao ECR e sobe o contêiner nas máquinas de aplicação (hoje só a `app1`; a `app2` fica desligada para economizar créditos). O ambiente desliga das 00:00 às 10:00. Este repositório tem dois workflows, um por serviço (`.github/workflows/deploy-logistica.yml` e `deploy-transportadoras.yml`), copiados do modelo da Infra, com o build a partir da raiz (`-f services/<serviço>/Dockerfile`, por causa do pacote `comum`) e deploy só quando muda o código do serviço ou o `comum/`. Desde 07/12/2026 seguem o modelo novo (kit `517d1e5`): testes unitários antes do build (nosso acréscimo), varredura Trivy que barra a imagem com vulnerabilidade CRITICAL já corrigida (RNF-26), push no ECR e atualização da `app1` antes da `app2`, que só é tocada se a `app1` ficar saudável (RFI-15). A imagem base (`python:3.12.7-slim`, Debian 12.8) tinha 7 vulnerabilidades CRITICAL do sistema (gnutls, openssl, perl), e as bibliotecas Python, nenhuma. Os Dockerfiles passaram a rodar `apt-get upgrade` no build (Debian 12.15, 0 CRITICAL no Trivy).
+**Integração na AWS (desde 27/11/2026):** a Infra publicou um ambiente na AWS (`docs/GUIA-DEPLOY-GRUPOS.md` do kit, commit `4720748`). Cada `git push` na `main` faz o build da imagem pelo GitHub Actions, envia ao ECR e sobe o contêiner nas máquinas de aplicação (`app1` e `app2`). Desde 11/12/2026, a AWS só responde pelo domínio oficial, <https://portal-b2b.printf-pedro.com.br>; o endereço do balanceador responde 403. O ambiente desliga das 00:00 às 10:00. Este repositório tem dois workflows, um por serviço (`.github/workflows/deploy-logistica.yml` e `deploy-transportadoras.yml`), copiados do modelo da Infra, com o build a partir da raiz (`-f services/<serviço>/Dockerfile`, por causa do pacote `comum`) e deploy só quando muda o código do serviço ou o `comum/`. Desde 07/12/2026 seguem o modelo novo (kit `517d1e5`): testes unitários antes do build (nosso acréscimo), varredura Trivy que barra a imagem com vulnerabilidade CRITICAL já corrigida (RNF-26), push no ECR e atualização da `app1` antes da `app2`, que só é tocada se a `app1` ficar saudável (RFI-15). A imagem base (`python:3.12.7-slim`, Debian 12.8) tinha 7 vulnerabilidades CRITICAL do sistema (gnutls, openssl, perl), e as bibliotecas Python, nenhuma. Os Dockerfiles passaram a rodar `apt-get upgrade` no build (Debian 12.15, 0 CRITICAL no Trivy). Desde 10/12, um deploy de cada serviço roda por vez, e a tag da imagem leva a tentativa, para o "Re-run" do GitHub não repetir a tag no ECR (issue #17 do kit); desde 14/12, o workflow falha se nenhuma máquina estava ligada, em vez de ficar verde sem ter atualizado nada.
 
-As imagens sobem só com as variáveis que a AWS injeta (`DB_*`, `KAFKA_BOOTSTRAP_SERVERS`, `JWT_*`, `PORT`, `SERVICE_NAME`): conferido em 27/11/2026, com `/health/ready` em 200 nos dois serviços. Para o fluxo funcionar lá, ainda falta:
+As imagens sobem só com as variáveis que a AWS injeta (`DB_*`, `KAFKA_BOOTSTRAP_SERVERS`, `JWT_*`, `PORT`, `SERVICE_NAME`): conferido em 27/11/2026, com `/health/ready` em 200 nos dois serviços. Naquele dia, faltavam quatro coisas para o fluxo funcionar lá, todas resolvidas depois (a seção 10.2 conta como):
 
-1. a Infra criar os 4 tópicos novos e registrar os consumidores novos ([eventos](03-eventos-e-integracoes.md), seção 4); eles não estão entre os 18 tópicos oficiais;
-2. aplicar as migrações de `services/*/migracoes/` (sem os seeds `9xx`) no RDS, como `portal_ddl`, no lugar das tabelas do kit que o `01-init.sql` ainda cria nos nossos schemas;
-3. ~~o segredo `auth-jwt` passar a `RS256`~~ resolvido do nosso lado em 30/11/2026: o token RS256 do Identity-Service vale qualquer que seja `JWT_ALGORITHM` (ADR-026). Com o `HS256` que a AWS injeta, o serviço recusava o token real. Com `RS256`, os padrões do código já servem (`AUTH_JWKS_URL` = `http://gateway:8080/.well-known/jwks.json`, emissor `identity-service`, audiência `b2b-platform`): conferido em 27/11/2026 com a imagem rodando só com as variáveis da AWS e um gateway simulado na porta 8080 (200 com `RS256`; 401 com `HS256`);
-4. a Infra trocar a página genérica de `frontends/apps/logistica/` pela nossa pasta `frontend/` (o gateway da AWS já manda `/logistica/` para ela).
+1. os 4 tópicos novos: criados pela Infra em 30/11/2026, com os consumidores no `CONTRACTS.md` do kit;
+2. as tabelas: o banco da AWS passou ao grupo de Banco de Dados, e os dois serviços passaram para o modelo dele em 09/12/2026 (ADR-032);
+3. o token: o RS256 do Identity-Service vale qualquer que seja o `JWT_ALGORITHM` que a AWS injeta (ADR-026);
+4. as telas: na AWS, as telas são o portal do grupo de UX, que ligou as telas de Fretes à nossa API (issue #20 e PRs #23 e #29 do repositório deles). A nossa pasta `frontend/` é a tela do ambiente local.
 
 **Cuidado com o relógio do módulo na AWS:** a hora do módulo é calculada pelo tempo real que passou desde o último ajuste. Se o relógio ficar acelerado quando o ambiente desliga, as 10 h desligado contam no fator (em 360×, 150 dias de módulo). Antes da meia-noite, o administrador deve voltar o relógio para 1×.
+
+### 10.1 Como reproduzir
+
+Todo o trabalho pode ser reproduzido numa máquina com o Docker Desktop, sem a AWS e sem os outros grupos: os contêineres `usuarios-falso` e `pedidos-falso` fazem o papel da Autenticação e do grupo de Pedidos (ADR-029), e o seed traz as empresas, os produtos, as 5 transportadoras e a frota de demonstração. A internet só é necessária no primeiro build, para baixar as imagens e os pacotes Python (com as versões exatas de `comum/versoes-fixas.txt`, ADR-031).
+
+1. Com o Docker Desktop aberto, na pasta do projeto: `docker compose up -d --build`. Esperar o `docker compose ps` mostrar todos os contêineres `healthy` ou `running`.
+2. Abrir <http://localhost:8088>. Os usuários de demonstração aparecem na tela de login, todos com a senha `demo`.
+3. Entrar como **Administrador**. Em **Solicitações de frete**, usar o botão **Novo pedido de teste** (o formulário já vem com 24 t de soja de Sorriso/MT para Santos/SP). Em cerca de 10 s, a solicitação fica `COTADA`, com as cotações das transportadoras simuladas que têm frota para a carga.
+4. Entrar como **João Silva** (comprador). Abrir a solicitação: a **comparação** mostra os selos (mais barata, mais rápida, mais pontual, recomendada pela regra), o preço por t·km e a pontualidade. Escolher uma cotação.
+5. Como **Administrador**, acelerar o relógio no topo da tela (360× ou 3600×). Em **Entregas**, abrir a entrega: o motorista é escalado, a carga é coletada e o caminhão anda no mapa pelas estradas até o destino, com a linha do tempo, os 4 documentos em PDF e as ocorrências. Voltar o relógio para 1× no fim.
+6. Entrar como **Rafael Moreira** (Rodovia Sul, transportadora real): em **Solicitações de frete**, cotar uma carga digitando; em **Minha frota**, cadastrar motoristas e veículos. O **Ranking** compara as transportadoras pelas entregas concluídas.
+7. As mensagens de cada etapa aparecem no Redpanda Console (<http://localhost:8091>), e as APIs, em <http://localhost:8108/docs> (logística) e <http://localhost:8109/docs> (transportadoras).
+
+Os testes da seção 11.1 rodam no mesmo ambiente: os unitários não precisam do Docker; os de integração e de carga, sim, e aceleram o relógio. Para começar do zero: `docker compose down -v`. O `README.md` tem os mesmos passos e os comandos das ferramentas de apoio (pedido de teste pelo terminal, token para a API, cancelamento).
+
+### 10.2 Histórico da integração na AWS
+
 
 **Situação na AWS em 03/12/2026 (L20, L21):** a Infra zerou o RDS em 01/12 (PostgreSQL 17) e o recriou só com o baseline do grupo de Banco de Dados (BDSD, 13 tabelas no `public`), que passou a controlar o banco: mudanças entram por `migrations/` do repositório deles. Os nossos schemas deixaram de existir lá, então os dois serviços sobem, mas não têm tabelas. O nosso DDL no formato do BDSD está em `docs/contratos/bdsd/logistica-transportadoras.sql` (gerado das migrações por `python -m comum.ferramentas.gerar_ddl_bdsd`). Testado num PostgreSQL 17 limpo sem as roles (aplica sem erro) e no nosso ambiente com os schemas recriados só a partir dele ao lado do baseline do BDSD (estrutura idêntica; 20 testes de integração passam). Falta o grupo de Banco aplicá-lo. O frontend da AWS também mudou: um contêiner só, do repositório do UX, serve `/` e todas as telas, e as nossas telas só voltam se entrarem nele (`projeto-final/public/logistica/`). Até lá, a demonstração completa roda no ambiente local (`docker compose up -d --build`).
 
@@ -200,13 +235,15 @@ As imagens sobem só com as variáveis que a AWS injeta (`DB_*`, `KAFKA_BOOTSTRA
 
 **Situação em 10/12/2026 (L26).** O relatório diário do QA de 09/12, rodado na AWS depois do deploy, aprovou o grupo (26 de 26 verificações). O grupo de Banco aplicou no RDS as migrações 017 a 022. A 021 liga o RLS por serviço no `public`: cada `svc_*` só lê e grava o que uma matriz deles permite, montada a partir da resposta que demos na issue #25 do BDSD. Conferimos cada consulta dos dois serviços com ela, e tudo bate. A 022 grava uma trilha de auditoria, por trigger, das tabelas dos nossos schemas (menos as de controle). A 018 tirou do Identity-Service a escrita em `public.empresa`: quem grava agora é o fornecimentos-service, ao consumir o mesmo `empresa_cadastrada` que o transportadoras-service consome. Os dois correm juntos, e o nosso mandava o evento direto para a DLT quando chegava primeiro. Agora a empresa que ainda não está lá é tentada de novo (1 s, 2 s e 4 s) antes da DLT (ESP-TRP-001 1.11; dois testes de integração novos). No fim da tarde, com as telas do UX ligadas à nossa API, a conta de transportadora da AWS mostrou que lá não havia nenhuma transportadora: o `empresa_cadastrada` dela é de antes da adaptação e não é lido de novo. O serviço passou a ler também o `empresa_atualizada` (EV-06 do Identity, ligado na AWS em 10/12 com uma carga inicial das empresas existentes; ESP-TRP-001 1.12), e essa empresa vira transportadora real no deploy. As transportadoras simuladas da demonstração continuam dependendo do grupo de Banco. À noite, o QA retestou ao vivo na AWS: 68 de 68 verificações, a issue #8 fechada e o grupo aprovado.
 
+**Situação em 14/12/2026.** Desde 11/12, a AWS só responde pelo domínio oficial (`https://portal-b2b.printf-pedro.com.br`); o endereço cru do balanceador responde 403 (kit `7b50c67`). O QA retestou por ele em 13/12 e aprovou o grupo de novo (48 de 48, com dados reais). O grupo de Pedidos levou um pedido real pelo portal até `FRETE_SELECIONADO`: a solicitação abriu 0,45 s depois do destino, a transportadora cotou, o comprador escolheu pela tela e a entrega foi criada. O grupo de Fornecimento pediu as entregas por produto (issue #9 do nosso repositório): filtro e campo `produto_id` na lista de entregas (ESP-LOG-001 1.16; [explicação 24](explicacoes/24-modelo-do-banco-do-grupo-de-banco.md), seção 10). Os workflows de deploy passaram a falhar quando nenhuma máquina estava ligada, como no modelo do kit. As transportadoras simuladas na AWS continuam esperando a resposta do grupo de Banco (issue #25 do BDSD).
+
 ## 11. Testes e validação
 
 ### 11.1 Testes automatizados
 
 | Tipo | Onde | Quantidade | Resultado |
 |---|---|---|---|
-| Unitários (regras puras: escolha, selos, motor de cotação, simulação, relógio, geografia, contratos, PDFs, token, retentativas e DLT, pedido de teste, pedido de leilão, versões fixas das dependências, ids UUID e o modelo do grupo de Banco) | `comum/tests`, `services/*/tests` | 243 | Todos passam |
+| Unitários (regras puras: escolha, selos, motor de cotação, simulação, relógio, geografia, contratos, PDFs, token, retentativas e DLT, pedido de teste, pedido de leilão, versões fixas das dependências, ids UUID e o modelo do grupo de Banco) | `comum/tests`, `services/*/tests` | 249 | Todos passam |
 | Integração (contra Redpanda e PostgreSQL de verdade, conferindo banco e tópicos) | `testes_integracao/` | 26 | Todos passam, com o token RS256 (≈ 2,5 min) |
 | Carga (k6) | `testes_carga/leitura.js`, `testes_carga/escrita.js` | 2 cenários | Passaram (seção 11.3) |
 
@@ -224,7 +261,6 @@ docker run --rm -i --network logistica-grupo5_default -e TAXA=10 grafana/k6:0.54
 | **Mensagem duplicada** | O mesmo `pedido_criado` (mesmo `eventId`) publicado 5 vezes | 5 cópias no tópico; 1 solicitação; 1 linha em `processed_events`; 4 contadas como duplicadas nas métricas; 1 `solicitacao_frete_criada` na outbox e no tópico; 3 cotações (e não 15) |
 | **Várias coisas ao mesmo tempo** | 6 escolhas simultâneas, alternando as duas cópias e os tipos de escolha, mais o relógio acelerado 100.000× no mesmo instante (o prazo de 12 h vence em menos de 1 s e a rotina das duas cópias também tenta escolher) | Respostas só 200 ou 409, no máximo um 200; 1 `frete_selecionado` na outbox e no tópico; 1 entrega |
 | **Uma cópia caindo** | Com o caminhão em trânsito, `docker compose stop logistica-1 transportadoras-1`; o relógio é acelerado pelo portal (que manda para a cópia que sobrou) até a entrega | Entrega concluída só com as cópias 2; sequência de rastreio 1..N sem buraco nem repetição no banco; a viagem publicou exatamente N eventos; todas as sequências estão no tópico; 1 `entrega_concluida` na outbox |
-
 | **Fora de ordem entre tópicos** | O `pedido_atualizado` com `CANCELADO` é publicado e processado antes; só depois chega um `frete_selecionado` do mesmo pedido | Nenhuma viagem agendada; o `frete_selecionado` foi processado (está em `processed_events`); a solicitação continua `CANCELADA` |
 
 Mais o **fluxo completo**: pedido → 3 cotações → comparação → escolha do comprador → viagem → `entrega_concluida`, com o mesmo `correlationId` do começo ao fim, notificações, pontualidade e os 4 documentos.
@@ -268,7 +304,19 @@ Além dos testes automatizados, cada etapa foi validada no ambiente com um rotei
 
 ### 11.5 Especificações para o grupo de Teste e Qualidade
 
-As especificações [ESP-LOG-001](especificacoes/ESP-LOG-001_Logistica.md) (20 requisitos funcionais, 86 critérios de aceitação, todas as 18 rotas do serviço) e [ESP-TRP-001](especificacoes/ESP-TRP-001_Transportadoras.md) (13 requisitos funcionais, 42 critérios) seguem o modelo ERS-LLM v1.2 do QA. Elas descrevem o código como ele é: os exemplos de resposta e de erro foram capturados do ambiente, e os valores de cotação, distância, datas e sorteio foram calculados pelas mesmas funções do código. Os critérios mais específicos (escolha e replay, cancelamento, DLT com 3 retentativas, Redpanda fora do ar, sorteio do motorista, parada, atraso e entrega da viagem) foram conferidos no ambiente. Escrever as especificações revelou quatro defeitos, corrigidos e cobertos por teste (ver a [explicação 07](explicacoes/07-especificacoes-ers-llm.md)). A versão 1.2 da ESP-LOG-001 acrescentou notificações, ocorrências e documentos e revelou um quinto: uma ocorrência só com espaços era gravada vazia ([explicação 09](explicacoes/09-pedido-de-teste-e-carga-de-escrita.md)). Uma caça aos bugs em 23/11/2026 achou mais seis, reproduzidos no ambiente e corrigidos com teste ([explicação 13](explicacoes/13-caca-aos-bugs.md)).
+As especificações [ESP-LOG-001](especificacoes/ESP-LOG-001_Logistica.md) (21 requisitos funcionais, 96 critérios de aceitação, todas as 19 rotas do serviço; versão 1.16) e [ESP-TRP-001](especificacoes/ESP-TRP-001_Transportadoras.md) (14 requisitos funcionais, 46 critérios, 17 rotas; versão 1.12) seguem o modelo ERS-LLM v1.2 do QA. Elas descrevem o código como ele é: os exemplos de resposta e de erro foram capturados do ambiente, e os valores de cotação, distância, datas e sorteio foram calculados pelas mesmas funções do código. Os critérios mais específicos (escolha e replay, cancelamento, DLT com 3 retentativas, Redpanda fora do ar, sorteio do motorista, parada, atraso e entrega da viagem) foram conferidos no ambiente. Escrever as especificações revelou quatro defeitos, corrigidos e cobertos por teste (ver a [explicação 07](explicacoes/07-especificacoes-ers-llm.md)). A versão 1.2 da ESP-LOG-001 acrescentou notificações, ocorrências e documentos e revelou um quinto: uma ocorrência só com espaços era gravada vazia ([explicação 09](explicacoes/09-pedido-de-teste-e-carga-de-escrita.md)). Uma caça aos bugs em 23/11/2026 achou mais seis, reproduzidos no ambiente e corrigidos com teste ([explicação 13](explicacoes/13-caca-aos-bugs.md)).
+
+### 11.6 Validação na AWS de integração
+
+| Data | Quem | O que foi conferido | Resultado |
+|---|---|---|---|
+| 09/12/2026 | QA, relatório diário | Saúde, login, perfis e as rotas de leitura dos dois serviços, depois da adaptação ao banco do grupo de Banco (ADR-032) | Aprovado: 26 de 26; as 16 rotas que respondiam 500 na véspera passaram |
+| 10/12/2026 | QA, reteste ao vivo (issue #8) | Rotas por perfil, isolamento entre empresas, erros RFC 7807, `X-Correlation-Id`, notificações e relógio | Aprovado: 68 de 68, nenhum 500; BUG-AWS-LOG-001 fechado |
+| 10/12/2026 | Grupo 5 | Transportadora real criada pelo `empresa_atualizada` (EV-06), vendo as cargas reais do grupo de Pedidos; motoristas e veículos cadastrados pelo portal do UX | Funcionando |
+| 13/12/2026 | Grupo de Pedidos | Fluxo completo pelo portal: demanda, venda direta, destino, solicitação de frete (aberta 0,45 s depois do destino), cotação da transportadora, escolha do frete pela tela e entrega criada; pedido em `FRETE_SELECIONADO` | Funcionando |
+| 13/12/2026 | QA, rodada 5 (commit `1bcbf7d`) | Domínio oficial, com dados reais: transportadora, frota, solicitação `SELECIONADA`, comparação, entrega `EM_TRANSITO` com o rastreio, isolamento entre empresas e perfis; mais os testes unitários | Aprovado: 48 de 48 e 249 de 249 |
+
+Na AWS, só cota a transportadora real, digitando: as 5 transportadoras simuladas da demonstração dependem de uma migração do grupo de Banco (seção 15). O fluxo com cotação automática, os cenários distribuídos e a carga foram validados no ambiente local (seções 11.1 a 11.3), que é o que a seção 10.1 reproduz.
 
 ## 12. Registro de decisões (ADRs)
 
@@ -286,8 +334,8 @@ As especificações [ESP-LOG-001](especificacoes/ESP-LOG-001_Logistica.md) (20 r
 | 008 | `FOR UPDATE SKIP LOCKED` nas rotinas | D14 | Aceita |
 | 009 | Relógio do módulo no banco, sem cache | D18 | Aceita |
 | 010 | Escolha pelo comprador, regra do kit como padrão | D5 | Depende do professor (P2) |
-| 011 | Dados de carga no `pedido_criado` | D2 | Depende do grupo de Pedidos |
-| 012 | Tópicos novos para rastreio, conclusão e indisponibilidade | D12 | Depende da Infra (P3) |
+| 011 | Dados de carga no `pedido_criado` | D2 | Aceita pelo grupo de Pedidos (ESP-PED-001 v2.1); desde 09/12, a carga é lida de `public.pedido` (ADR-032) |
+| 012 | Tópicos novos para rastreio, conclusão e indisponibilidade | D12 | Aceita pela Infra em 30/11/2026 |
 | 013 | Cancelamento antes do pedido | — | Aceita |
 | 014 | Transportadoras simuladas e real | D3, D7 | Aceita |
 | 015 | Viagem calculada pelo relógio, com marco | D8, D9 | Aceita |
@@ -301,7 +349,7 @@ As especificações [ESP-LOG-001](especificacoes/ESP-LOG-001_Logistica.md) (20 r
 | 023 | Contingência com JSON Schema | D23 | Aceita |
 | 024 | Ambiente próprio, arquivos dentro das imagens | — | Aceita |
 | 025 | CNH mascarada na origem | D19 | Aceita |
-| 026 | Token do grupo de Autenticação | D25 | Aceita, depende da Autenticação e da Infra |
+| 026 | Token do grupo de Autenticação | D25 | Aceita; em uso na AWS desde 07/12/2026 |
 
 ### ADR-001: Dois serviços, como no kit
 
@@ -373,14 +421,14 @@ As especificações [ESP-LOG-001](especificacoes/ESP-LOG-001_Logistica.md) (20 r
 
 - **Contexto:** sem origem, destino, tipo e peso não há cotação nem mapa.
 - **Decisão:** pedir ao grupo de Pedidos os campos ([proposta](contratos/proposta-grupo-pedidos.md)); plano B: cópias locais dos eventos de Produtos, Fornecimento e Autenticação.
-- **Consequências:** maior dependência externa do projeto; até o acordo, o "Pedidos falso" publica no formato proposto, validado pelo mesmo JSON Schema (ADR-023).
+- **Consequências:** maior dependência externa do projeto; até o acordo, o "Pedidos falso" publica no formato proposto, validado pelo mesmo JSON Schema (ADR-023). O grupo de Pedidos aceitou a proposta (ESP-PED-001 v2.1, issue #1). Desde 09/12/2026, com o banco do grupo de Banco, a carga é lida de `public.pedido`, que o grupo de Pedidos grava antes de publicar o evento (ADR-032).
 
 ### ADR-012: Tópicos novos
 
 - **Contexto:** o kit não tem como avisar posição, conclusão nem indisponibilidade do frete, e `pedido_atualizado` é do grupo de Pedidos.
 - **Decisão:** `rastreio_atualizado`, `entrega_concluida`, `frete_indisponivel` e `relogio_ajustado`.
 - **Alternativas:** `PATCH` HTTP no serviço de Pedidos (contra a regra do kit); publicar no tópico de outro grupo.
-- **Consequências:** depende da aprovação da Infra (P3).
+- **Consequências:** dependia da aprovação da Infra (P3). Aprovado em 30/11/2026: os 4 tópicos estão no kit, com os consumidores no `CONTRACTS.md`.
 
 ### ADR-013: Cancelamento antes do pedido
 
@@ -515,17 +563,17 @@ As especificações [ESP-LOG-001](especificacoes/ESP-LOG-001_Logistica.md) (20 r
 |---|---|---|
 | 132 cidades com coordenadas aproximadas (todas as capitais e os principais polos); rota pelas estradas entre elas, com o traçado gerado uma vez | Cidade fora da lista vai para a DLT; o preço usa a distância estimada, e não a da estrada | Base do IBGE com os 5.570 municípios; preço pela distância da estrada |
 | Pedido sem transportadora possível tenta para sempre | Uma nova rodada a cada 12 h do módulo, com notificação a cada vez (ADR-028) | Limite de rodadas combinado com o grupo de Pedidos |
-| Grupo de Pedidos ainda não integrado | O fluxo real depende do "Pedidos falso" | Fechar o contrato (ADR-011) |
-| Tópicos novos não aprovados | Não existem no kit | Aprovação da Infra (ADR-012) |
+| Transportadoras simuladas só no ambiente local | Na AWS, só a transportadora real cota (digitando); as 5 simuladas dependem do grupo de Banco | Migração de exceção do grupo de Banco com as 5 transportadoras fictícias (issue #25 do BDSD) |
 | Migrações sem controle de versão | Só rodam com o banco vazio | Ferramenta de migração (Alembic, Flyway) |
 | Publicação da outbox serializada | Vazão de publicação limitada | Trava por chave em vez de global |
 | p95 de leitura perto de 500 ms com 200 usuários | Pouca folga no critério do kit; na máquina do QA (WSL2, 3,7 GiB), p95 de 2 a 2,5 s, sem erros (BUG-LOG-002) | Índices específicos, cache de leitura curta, mais cópias |
 | Notificações por empresa, não por usuário | Todos da empresa veem as mesmas | Destinatário por usuário |
 | Transportadora real começa com os 4 tipos de carga | O `empresa_cadastrada` não diz o que a empresa transporta; ela só cota o que a frota comporta (ADR-029) | A Autenticação incluir os tipos de carga no evento |
-| Especificações ERS-LLM ainda sem a revisão do QA (gate G1) | Podem mudar depois da revisão | Revisão do QA |
+| Especificações ERS-LLM sem o parecer formal do gate G1 | O QA as usou como base da auditoria (ESP-LOG-001 1.12 e ESP-TRP-001 1.8), mas não emitiu o parecer do gate | Parecer do QA sobre as versões atuais (ESP-LOG-001 1.16 e ESP-TRP-001 1.12) |
 | O relógio do módulo nunca volta, e cada rodada da integração o adianta | Depois de muitas rodadas no mesmo ambiente, as CNHs do seed vencem e as transportadoras param de cotar; a suíte avisa e pede `docker compose down -v` | Seed com CNHs de validade longa, ou recriar o ambiente antes de cada rodada |
 | O relógio do módulo só acelera e adianta | Um teste não consegue pôr o relógio num instante exato; os critérios com data conferem relações a partir do `aberta_em` | Rota de teste para fixar o relógio, só no ambiente de desenvolvimento |
-| Banco da AWS no modelo do grupo de Banco de Dados (L25) | Solicitação, cotação e transportadora ficam no `public`, e o código não usa essas tabelas: na AWS, as rotas que usam o banco falham | Adaptar a persistência dos dois serviços às tabelas do BDSD. O grupo de Banco terminou a parte dele na noite de 07/12 (empresa pelo Identity), e o grupo de Pedidos grava o endereço de destino: falta só o nosso código. Até lá, a demonstração é no ambiente local |
+| Leitura cruzada e RLS no banco da AWS (L25, L26) | Cada serviço lê, só para consulta, a tabela de detalhe do outro, como a migração 010 do grupo de Banco prevê; na AWS, o que a matriz de permissões da 021 não libera falha, e o ambiente local não tem esse controle | Evento com os dados de que cada lado precisa; toda leitura nova combinada antes com o grupo de Banco |
+| DLT sem ferramenta de reprocessamento | Um evento na DLT fica registrado com o motivo, mas voltar a processá-lo exige publicá-lo de novo | Ferramenta que republica um evento da DLT |
 | `SEM_TRANSPORTADORA` com dois status | 404 em `/minha`, 403 nas rotas de cargas e cotação | Unificar em 403 junto com a tela |
 
 ## 14. Divergências em relação ao kit e ao planejado
@@ -544,23 +592,23 @@ As especificações [ESP-LOG-001](especificacoes/ESP-LOG-001_Logistica.md) (20 r
 | Reserva de caminhão | Primeira versão: `FOR UPDATE` em lista | Gravação condicional | ADR-007 |
 | Conteúdo da DLT | Kit: `originalEvent`, `error`, `stackTrace`, `failedAtAttempt` | Os mesmos, mais `originalTopic` | Corrigido depois da etapa 5 (a primeira versão usava `eventoOriginal`, `erro` e `tentativas`) |
 | Token | Kit: HS256, `empresaId`, `perfil` | RS256 da Autenticação; HS256 por configuração | ADR-026 |
+| Persistência | Plano: tudo nos nossos schemas, ids de texto | Solicitação, cotação e transportadora no `public` do grupo de Banco, detalhes nos nossos schemas, ids UUID | ADR-032 (L25) |
 | Deploy na AWS | Kit: um `Dockerfile` na raiz e um workflow por repositório | Dois workflows, um por serviço, com o build a partir da raiz | Os dois serviços usam o pacote `comum` (L17) |
 
-**Situação em 14/12/2026.** Desde 11/12, a AWS só responde pelo domínio oficial (`https://portal-b2b.printf-pedro.com.br`); o endereço cru do balanceador responde 403 (kit `7b50c67`). O QA retestou por ele em 13/12 e aprovou o grupo de novo (48 de 48, com dados reais). O grupo de Pedidos levou um pedido real pelo portal até `FRETE_SELECIONADO`: a solicitação abriu 0,45 s depois do destino, a transportadora cotou, o comprador escolheu pela tela e a entrega foi criada. O grupo de Fornecimento pediu as entregas por produto (issue #9 do nosso repositório): filtro e campo `produto_id` na lista de entregas (ESP-LOG-001 1.16; [explicação 24](explicacoes/24-modelo-do-banco-do-grupo-de-banco.md), seção 10). Os workflows de deploy passaram a falhar quando nenhuma máquina estava ligada, como no modelo do kit. As transportadoras simuladas na AWS continuam esperando a resposta do grupo de Banco (issue #25 do BDSD).
 
 ## 15. Pendências com outros grupos
 
 | Grupo | Pendência |
 |---|---|
-| Mercado, Negociação e Pedidos | Proposta atendida (ESP-PED-001 v2.1). Respostas à issue #1: início da cotação no `AGUARDANDO_FRETE` (ADR-027), nova rodada no frete indisponível (ADR-028), venda concluída no fechamento |
+| Mercado, Negociação e Pedidos | Proposta atendida (ESP-PED-001 v2.1). Respostas à issue #1: início da cotação no `AGUARDANDO_FRETE` (ADR-027), nova rodada no frete indisponível (ADR-028), venda concluída no fechamento. Fluxo real validado por eles na AWS em 13/12/2026, até `FRETE_SELECIONADO` (seção 11.6) |
 | Infraestrutura | Atendido em 30/11/2026: 4 tópicos novos oficiais, consumidores no `CONTRACTS.md`, nossas telas em `/logistica/`, Secrets e deploy pelo GitHub Actions. Desde 01/12/2026 o banco da AWS é do grupo de Banco, e o `aws-migrate-logistica.sh` deixou de ser o caminho. O Identity-Service roda na AWS desde 07/12 (L24) |
 | Banco de Dados | Atendido do lado deles em 07/12/2026: a `010_logistica_transportadoras.sql` (a versão deles do nosso DDL, L25) e a `012` (peso do produto) estão no RDS, e a `015`/`016` resolvem a empresa pelo Identity. Issue #8 do BDSD fechada. Do nosso lado, os dois serviços passaram para o modelo da 010 em 09/12/2026 (ADR-032). Falta responderem à nossa issue #7: manter as duas permissões de leitura cruzada da 010 e gravar na AWS as transportadoras simuladas de demonstração (empresa e transportadora no `public`; os nossos seeds 900 a 902 fazem isso no ambiente local). Em 10/12, a 021 (RLS por serviço) entrou no RDS com uma matriz que bate com o nosso código (resposta nossa na issue #25 do BDSD), e a empresa passou a ser gravada pelo Fornecimentos (L26). Transportadoras de demonstração na AWS: o grupo de Banco prefere cadastrá-las pelo Identity, como empresas CARRIER (o que as faz nascer reais, cotando digitando); a alternativa, que sugerimos para as simuladas, é uma migração de exceção deles com as 5 fictícias (issue #25 do BDSD) |
 | Fornecimento e Produtos | Atendido em 10/11/2026: listas confirmadas, origem do fornecimento em cidade e UF e `pesoUnitarioKg` no produto. Falta só avisar que já usamos RS256. Em 14/12, pediram as entregas por produto (issue #9 do nosso repositório): filtro `produto_id` e o campo na lista de entregas (ESP-LOG-001 1.16) |
 | Autenticação | Tipos de carga da transportadora no `empresa_cadastrada` (ADR-029); confirmar que o refresh mantém o contexto escolhido. O administrador do módulo já está resolvido pelo `platform_role` `PLATFORM_ADMIN` (ADR-026) |
 | Turma | Padrão único do erro: `codigo` (nós e Produtos) ou `code` (proposta da Autenticação) |
 | Teste e Qualidade | Reteste de 07/12/2026 no commit `810f6af`, em build limpo: **aprovado com ressalvas**. 252 de 252 testes (223 unitários, 20 de integração, 9 do QA); BUG-LOG-001 e BUG-LOG-003 e os dois defeitos de 30/11 validados. Ressalvas: BUG-LOG-002 (p95 de carga acima do limite na máquina do QA, com 3,7 GiB de RAM, mas 0% de erro e 0 duplicadas) e a integração com outros grupos (IMP-EXT-001). Relatório diário de 09/12/2026 na AWS de integração, depois do ADR-032 (commits `1a56b9b` e `e5f4719`): **aprovado**, 26 de 26 verificações; as 16 rotas que respondiam 500 por causa do L25 passaram. Reteste ao vivo na AWS em 10/12/2026, depois do ADR-032: 68 de 68 verificações, nenhum 500; BUG-AWS-LOG-001 corrigido, issue #8 fechada e o grupo **aprovado** nos documentos do QA. Rodada 5, em 13/12/2026, no commit `1bcbf7d`: **aprovado** no domínio oficial da AWS, com 48 de 48 verificações sobre dados reais (transportadora real, frota, solicitação `SELECIONADA`, entrega `EM_TRANSITO` com o rastreio, isolamento entre empresas e perfis) e 249 de 249 testes unitários; o `RECUSADO` do relatório automático de 11/12 foi o endereço antigo do balanceador, que passou a responder 403 |
-| UX/UI | Guia da tela de rastreamento (27/11/2026) aplicado pelo grupo em 29/11/2026. Falta incluir a nossa pasta `frontend/` em `projeto-final/public/logistica/`, porque o frontend da AWS agora é o contêiner deles (L21) |
-| Professor | P1 (posição simulada), P2 (escolha pelo comprador), P3 (tópicos novos), data da apresentação |
+| UX/UI | Guia da tela de rastreamento (27/11/2026) aplicado pelo grupo em 29/11/2026. Na AWS, o portal deles chama a nossa API nas telas de Fretes (solicitações, comparação e escolha, cargas para cotar, frota, ranking, entregas e rastreamento; issue #20 e PRs #23 e #29 do repositório deles). Nada pendente |
+| Professor | P1 (posição simulada), P2 (escolha pelo comprador) e P3 (tópicos novos), registradas na pauta. O trabalho seguiu a proposta do grupo nas três |
 
 ## 16. Referências
 
@@ -595,5 +643,6 @@ As especificações [ESP-LOG-001](especificacoes/ESP-LOG-001_Logistica.md) (20 r
 | 2.7 | 07/12/2026 | Rodada de QA de 04/12: versões exatas das dependências (BUG-LOG-001, ADR-031), carga na máquina do QA (BUG-LOG-002) e números de testes atualizados (BUG-LOG-003); JWKS do Identity da AWS (L24), `/health/live` pedido pelo guia de deploy da Infra, deploy no modelo novo (Trivy e rolling update), `GET /api/v1/auth/me` no Identity falso (pedido do UX) e DDL reescrito pelo grupo de Banco (L25) ([explicação 23](explicacoes/23-versoes-fixas-e-rodada-de-qa.md)); ESP-LOG-001 1.12, ESP-TRP-001 1.8; 223 testes unitários e 20 de integração |
 | 2.8 | 07/12/2026 | Noite de 07/12: o grupo de Banco terminou a parte dele (010, 012, 015 e 016 no RDS; empresa pelo Identity) e o grupo de Pedidos grava o endereço de destino; a adaptação aos dados do `public` depende só do nosso código (L25). Reteste do QA: aprovado com ressalvas (seção 15). Primeiro teste com o token real do Identity: aceito, com 60 s de tolerância de relógio em `iat`/`exp` (RN-39; ESP-LOG-001 1.13, ESP-TRP-001 1.9; 225 testes unitários) |
 | 2.9 | 09/12/2026 | Persistência no modelo do grupo de Banco (L25 resolvido do nosso lado, ADR-032): solicitação e cotação no `public`, ids UUID, pedido lido de `public.pedido`, valores calculados nas consultas; deploy na AWS em 09/12 ([explicação 24](explicacoes/24-modelo-do-banco-do-grupo-de-banco.md)); ESP-LOG-001 1.14, ESP-TRP-001 1.10; 243 testes unitários e 22 de integração |
-| 2.11 | 14/12/2026 | Revisão dos repositórios de 11 a 14/12: AWS só pelo domínio oficial; rodada 5 do QA (48 de 48 no domínio oficial); fluxo do grupo de Pedidos até `FRETE_SELECIONADO` na AWS; filtro e campo `produto_id` na lista de entregas (issue #9, ESP-LOG-001 1.16); deploy falha sem máquina ligada |
 | 2.10 | 10/12/2026 | Revisão dos repositórios de 10/12 (L26): RLS por serviço da 021 do BDSD conferido com o código; empresa gravada pelo Fornecimentos, com retentativa no `empresa_cadastrada` (ESP-TRP-001 1.11); aprovação do QA de 09/12 na AWS; leitura do `empresa_atualizada` (EV-06, ESP-TRP-001 1.12); 26 testes de integração |
+| 2.11 | 14/12/2026 | Revisão dos repositórios de 11 a 14/12: AWS só pelo domínio oficial; rodada 5 do QA (48 de 48 no domínio oficial); fluxo do grupo de Pedidos até `FRETE_SELECIONADO` na AWS; filtro e campo `produto_id` na lista de entregas (issue #9, ESP-LOG-001 1.16); deploy falha sem máquina ligada |
+| 3.0 | 15/12/2026 | Entrega final: integrantes, uso de IA (seção 1.4), como reproduzir (seção 10.1), histórico da AWS (seção 10.2), validação na AWS (seção 11.6), limitações, divergências e pendências atualizadas; 249 testes unitários e 26 de integração |
